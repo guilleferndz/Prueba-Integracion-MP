@@ -345,7 +345,7 @@ app.post('/api/webhook', async (req, res) => {
 
     // Extraer datos financieros del pago dentro de la orden
     const pagos = (orderInfo.transactions && orderInfo.transactions.payments) || [];
-    const primerPago = pagos || {};
+    const primerPago = pagos[0] || {};
     const montoBruto = Number(orderInfo.total_amount || primerPago.amount || 0);
     let montoNeto = montoBruto;
     let porcentajeComision = 0;
@@ -479,7 +479,7 @@ const tieneDispositivos = (dispositivos || []).length > 0;
 const mpVinculado = Boolean(usuario && usuario.mp_access_token);
 let oauthUrl = null;
 if (tieneDispositivos && !mpVinculado) {
-oauthUrl = 'mercadopago.com.ar' + encodeURIComponent(process.env.MERCADO_PAGO_CLIENT_ID) +
+oauthUrl = 'https://auth.mercadopago.com.ar/authorization?client_id=' + encodeURIComponent(process.env.MERCADO_PAGO_CLIENT_ID) +
 '&response_type=code&platform_id=mp' +
 '&state=' + encodeURIComponent(firmarState(req.user.id)) +
 '&redirect_uri=' + encodeURIComponent(MP_REDIRECT_URI);
