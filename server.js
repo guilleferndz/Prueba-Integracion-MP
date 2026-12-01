@@ -150,10 +150,15 @@ async function configurarSucursalYCajaMP(device, mpUserId, accessToken) {
 
   const lat = Number(device.ubicacion_lat) || -26.9961;
   const lng = Number(device.ubicacion_lng) || -54.4822;
-  const calle = device.ubicacion_calle || 'Av. Principal';
-  const numero = device.ubicacion_numero || '100';
-  const ciudad = device.ubicacion_ciudad || 'San Vicente';
-  const provincia = device.ubicacion_provincia || 'Misiones';
+  const dirCompleta = String(device.ubicacion_direccion || 'Av. Principal 100, San Vicente, Misiones');
+  const partes = dirCompleta.split(',').map(function(p) { return p.trim(); });
+
+  const calleYNum = partes[0] || 'Av. Principal 100';
+  const matchNum = calleYNum.match(/\d+/);
+  const numero = matchNum ? matchNum[0] : '100';
+  const calle = calleYNum.replace(/\d+/, '').trim() || 'Av. Principal';
+  const ciudad = partes[1] || 'San Vicente';
+  const provincia = partes[2] || 'Misiones';
 
   // 1. Crear Sucursal (Store)
   const storeRes = await fetch(MP_API + '/users/' + encodeURIComponent(mpUserId) + '/stores', {
@@ -172,7 +177,7 @@ async function configurarSucursalYCajaMP(device, mpUserId, accessToken) {
         state_name: String(provincia),
         latitude: lat,
         longitude: lng,
-        reference: device.ubicacion_direccion || ('Dispenser ' + device.device_id)
+        reference: dirCompleta
       }
     })
   });
@@ -206,7 +211,7 @@ async function configurarSucursalYCajaMP(device, mpUserId, accessToken) {
     throw new Error(posData.message || 'No se pudo crear la caja (POS) en Mercado Pago');
   }
 
-  // 3. Guardar IDs en Supabase
+  // 3. Guardar IDs en Supabase (solo las columnas que ya creaste)
   await supabase
     .from('dispositivos')
     .update({
@@ -465,25 +470,22 @@ await supabase.from('dispositivos').update(cambios).eq('device_id', deviceId).is
 return res.status(400).json(errorGenerico);
 }
 await asegurarUsuario(req.user);
-const { data: actualizado, error } = await supabase
-.from('dispositivos')
-.update({
-usuario_id: req.user.id,
-vinculado_en: new Date().toISOString(),
-codigo_vinculacion_hash: null,
-codigo_expira: null,
-codigo_intentos: 0,
-ubicacion_direccion: String(direccion),
-ubicacion_calle: String(calle || 'S/N'),
-ubicacion_numero: String(numero || '0'),
-ubicacion_ciudad: String(ciudad || 'Local'),
-ubicacion_provincia: String(provincia || 'Argentina'),
-ubicacion_lat: Number(lat),
-ubicacion_lng: Number(lng)
-})
-.eq('device_id', deviceId)
-.is('usuario_id', null)
-.select('*');
+  const { data: actualizado, error } = await supabase
+    .from('dispositivos')
+    .update({
+      usuario_id: req.user.id,
+      vinculado_en: new Date().toISOString(),
+      codigo_vinculacion_hash: null,
+      codigo_expira: null,
+      codigo_intentos: 0,
+      ubicacion_direccion: String(direccion),
+      ubicacion_lat: Number(lat),
+      ubicacion_lng: Number(lng)
+    })
+    .eq('device_id', deviceId)
+    .is('usuario_id', null)
+    .select('*');
+
 if (error || !actualizado || actualizado.length === 0) return res.status(400).json(errorGenerico);
 // Si el usuario YA tenía Mercado Pago vinculado, crear sucursal y caja de inmediato
 const { data: usuario } = await supabase
