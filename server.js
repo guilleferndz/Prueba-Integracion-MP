@@ -84,12 +84,13 @@ async function requireAuth(req, res, next) {
   next();
 }
 
-function emitirLog(usuarioId, origen, mensaje) {
+function emitirLog(usuarioId, origen, mensaje, deviceId) {
   if (!usuarioId) return;
   pusher.trigger('private-user-' + usuarioId, 'nuevo-evento', {
     timestamp: new Date().toLocaleTimeString('es-AR'),
     origen: origen,
-    mensaje: mensaje
+    mensaje: mensaje,
+    device_id: deviceId || null
   }).catch(err => console.error('Error en Pusher logs:', err));
 }
 
@@ -307,46 +308,100 @@ res.status(500).json({ success: false, error: error.message });
 // ==========================================
 const pagosProcesados = new Set();
 app.post('/api/webhook', async (req, res) => {
-res.sendStatus(200);
-try {
-const type = (req.body && req.body.type) || req.query.type || req.query.topic;
-const orderId = (req.body && req.body.data && req.body.data.id) || req.query['data.id'];
-const mpUserId = String((req.body && req.body.user_id) || '');
-if (type !== 'order' || !orderId || !mpUserId) return;
-if (pagosProcesados.has(String(orderId))) return;
-const { data: usuario } = await supabase
-.from('usuarios')
-.select('id, mp_access_token')
-.eq('mp_user_id', mpUserId)
-.maybeSingle();
-if (!usuario || !usuario.mp_access_token) return;
-const orderResponse = await fetch(MP_API + '/v1/orders/' + encodeURIComponent(orderId), {
-headers: { 'Authorization': 'Bearer ' + usuario.mp_access_token }
-});
-const orderInfo = await orderResponse.json();
-if (!orderResponse.ok) return;
-const deviceId = orderInfo.external_reference;
-if (!deviceId) return;
-const { data: device } = await supabase
-.from('dispositivos')
-.select('device_id, usuario_id, tiempo')
-.eq('device_id', deviceId)
-.single();
-if (!device) return;
-emitirLog(device.usuario_id, 'MP_WEBHOOK', 'Orden ' + orderId + ' - ' + deviceId + ' - Estado: ' + orderInfo.status);
-if (orderInfo.status === 'processed') {
-pagosProcesados.add(String(orderId));
-const tiempoActivacion = device.tiempo || 5;
-await pusher.trigger('device-' + deviceId, 'pago-aprobado', {
-status: 'approved',
-amount: orderInfo.total_amount,
-tiempo: tiempoActivacion
-});
-emitirLog(device.usuario_id, 'SERVER', 'Activación de ' + tiempoActivacion + 's enviada a ' + deviceId);
-}
-} catch (error) {
-console.error('Error procesando Webhook:', error);
-}
+  res.sendStatus(200);
+
+  try {
+    const type = (req.body && req.body.type) || req.query.type || req.query.topic;
+    const orderId = (req.body && req.body.data && req.body.data.id) || req.query['data.id'];
+    const mpUserId = String((req.body && req.body.user_id) || '');
+
+    if (type !== 'order' || !orderId || !mpUserId) return;
+    if (pagosProcesados.has(String(orderId))) return;
+
+    const { data: usuario } = await supabase
+      .from('usuarios')
+      .select('id, mp_access_token')
+      .eq('mp_user_id', mpUserId)
+      .maybeSingle();
+
+    if (!usuario || !usuario.mp_access_token) return;
+
+    const orderResponse = await fetch(MP_API + '/v1/orders/' + encodeURIComponent(orderId), {
+      headers: { 'Authorization': 'Bearer ' + usuario.mp_access_token }
+    });
+    const orderInfo = await orderResponse.json();
+    if (!orderResponse.ok) return;
+
+    const deviceId = orderInfo.external_reference;
+    if (!deviceId) return;
+
+    const { data: device } = await supabase
+      .from('dispositivos')
+      .select('device_id, usuario_id, tiempo')
+      .eq('device_id', deviceId)
+      .single();
+
+    if (!device) return;
+
+    // Extraer datos financieros del pago dentro de la orden
+    const pagos = (orderInfo.transactions && orderInfo.transactions.payments) || [];
+    const primerPago = pagos || {};
+    const montoBruto = Number(orderInfo.total_amount || primerPago.amount || 0);
+    let montoNeto = montoBruto;
+    let porcentajeComision = 0;
+
+    // Si la orden tiene un ID de pago asociado, consultamos el detalle de comisiones de MP
+    if (primerPago.id) {
+      const payRes = await fetch(MP_API + '/v1/payments/' + encodeURIComponent(primerPago.id), {
+        headers: { 'Authorization': 'Bearer ' + usuario.mp_access_token }
+      });
+      if (payRes.ok) {
+        const payDetail = await payRes.json();
+        if (payDetail.transaction_details && payDetail.transaction_details.net_received_amount != null) {
+          montoNeto = Number(payDetail.transaction_details.net_received_amount);
+          if (montoBruto > 0) {
+            porcentajeComision = Number((((montoBruto - montoNeto) / montoBruto) * 100).toFixed(2));
+          }
+        }
+      }
+    }
+
+    const aprobado = orderInfo.status === 'processed';
+    const rechazado = orderInfo.status === 'failed' || orderInfo.status === 'canceled';
+
+    if (aprobado || rechazado) {
+      pagosProcesados.add(String(orderId));
+
+      // Enviar métricas financieras en tiempo real al panel del usuario
+      await pusher.trigger('private-user-' + device.usuario_id, 'metrica-pago', {
+        device_id: deviceId,
+        aprobado: aprobado,
+        monto_bruto: montoBruto,
+        monto_neto: montoNeto,
+        porcentaje_comision: porcentajeComision,
+        estado: orderInfo.status
+      });
+    }
+
+    emitirLog(
+      device.usuario_id,
+      'MP_WEBHOOK',
+      'Orden ' + orderId + ' - Estado: ' + orderInfo.status + (aprobado ? (' | Bruto: $' + montoBruto + ' | Neto: $' + montoNeto + ' (-' + porcentajeComision + '%)') : ''),
+      deviceId
+    );
+
+    if (aprobado) {
+      const tiempoActivacion = device.tiempo || 5;
+      await pusher.trigger('device-' + deviceId, 'pago-aprobado', {
+        status: 'approved',
+        amount: montoBruto,
+        tiempo: tiempoActivacion
+      });
+      emitirLog(device.usuario_id, 'SERVER', 'Activación de ' + tiempoActivacion + 's enviada a ' + deviceId, deviceId);
+    }
+  } catch (error) {
+    console.error('Error procesando Webhook:', error);
+  }
 });
 // ==========================================
 // OAUTH MERCADO PAGO: CALLBACK + CREACIÓN AUTOMÁTICA DE SUCURSAL Y CAJA
