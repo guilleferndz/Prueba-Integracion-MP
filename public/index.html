@@ -6,9 +6,13 @@
   <title>Punto Eléctrico | Dashboard</title>
   <link rel="icon" href="data:,">
 
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://js.pusher.com/8.2.0/pusher.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://tailwindcss.com"></script>
+  <script src="https://pusher.com"></script>
+  <script src="https://jsdelivr.net"></script>
+  
+  <!-- Leaflet (Mapa gratuito OpenStreetMap) -->
+  <link rel="stylesheet" href="https://unpkg.com" />
+  <script src="https://unpkg.com"></script>
 </head>
 <body class="bg-gray-900 text-gray-100 font-sans min-h-screen">
 
@@ -47,7 +51,7 @@
   </div>
 
   <!-- PANEL PRINCIPAL -->
-  <div id="dashboard-screen" class="hidden container mx-auto p-6">
+  <div id="dashboard-screen" class="hidden container mx-auto p-4 md:p-6">
 
     <header class="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-700 pb-4 mb-6 gap-4">
       <div>
@@ -70,11 +74,23 @@
         <!-- PASO 1 -->
         <div class="bg-gray-800 p-4 rounded-lg border border-gray-700">
           <h2 class="text-sm font-semibold text-gray-300 mb-1"><span class="text-yellow-400">1.</span> Vincular tu terminal</h2>
-          <p class="text-xs text-gray-400 mb-3">En la pantalla del equipo tocá <b>VINCULAR EQUIPO</b> (o mantené 5 s → SISTEMA). Escaneá el QR con tu celular, o escribí el ID y el código que muestra.</p>
-          <div class="space-y-2">
-            <input type="text" id="new-device-id" placeholder="mtml-26oc-0001" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm w-full font-mono text-yellow-400 focus:outline-none focus:border-yellow-500">
+          <p class="text-xs text-gray-400 mb-3">Ingresá el ID, el código que muestra el equipo y marcá en el mapa dónde funcionará (requerido por Mercado Pago).</p>
+          <div class="space-y-2.5">
+            <input type="text" id="new-device-id" placeholder="ID Equipo (ej: mtml-26oc-0001)" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm w-full font-mono text-yellow-400 focus:outline-none focus:border-yellow-500">
             <input type="text" id="new-device-code" placeholder="Código (ej: ABCD-EFGH)" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm w-full font-mono uppercase focus:outline-none focus:border-yellow-500">
-            <button id="btn-add-device" class="w-full bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold px-3 py-1.5 rounded text-xs transition">+ Vincular terminal</button>
+            
+            <!-- Selector de Ubicación -->
+            <div class="pt-1">
+              <div class="flex justify-between items-center mb-1">
+                <label class="text-[11px] text-gray-300 font-semibold">Ubicación del dispenser:</label>
+                <button type="button" id="btn-geolocalizar" class="text-[11px] text-yellow-400 hover:underline">📍 Usar mi ubicación actual</button>
+              </div>
+              <div id="mapa-ubicacion" class="h-44 w-full rounded border border-gray-700 z-0"></div>
+              <input type="text" id="new-device-address" placeholder="Dirección detectada (puedes editarla)" class="mt-1.5 bg-gray-900 border border-gray-700 rounded px-2.5 py-1 text-xs w-full text-gray-200 focus:outline-none focus:border-yellow-500">
+              <p id="coords-display" class="text-[10px] text-gray-500 font-mono mt-0.5">Haz clic o arrastra el marcador en el mapa</p>
+            </div>
+
+            <button id="btn-add-device" class="w-full bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold px-3 py-2 rounded text-xs transition">+ Vincular terminal en esta ubicación</button>
           </div>
           <div id="devices-list" class="mt-3 space-y-2"></div>
         </div>
@@ -82,317 +98,529 @@
         <!-- PASO 2 -->
         <div class="bg-gray-800 p-4 rounded-lg border border-gray-700">
           <h2 class="text-sm font-semibold text-gray-300 mb-1"><span class="text-yellow-400">2.</span> Cuenta de cobros (Mercado Pago)</h2>
-          <p class="text-xs text-gray-400 mb-3">Los pagos de tus dispensers se acreditan directo en tu cuenta.</p>
+          <p class="text-xs text-gray-400 mb-3">Los pagos se acreditan directo en tu cuenta y se crea automáticamente la sucursal y caja de cada terminal.</p>
           <div id="mp-status-container"></div>
         </div>
 
         <!-- PASO 3 -->
         <div class="bg-gray-800 p-4 rounded-lg border border-gray-700">
           <h2 class="text-sm font-semibold text-gray-300 mb-1"><span class="text-yellow-400">3.</span> Configuración de tus terminales</h2>
-          <p class="text-xs text-gray-400 mb-3">Monto a cobrar por el QR y tiempo que se activa la salida tras el pago.</p>
+          <p class="text-xs text-gray-400 mb-3">Monto a cobrar por el QR y tiempo de activación tras el pago.</p>
           <div id="devices-container" class="space-y-3"></div>
         </div>
 
       </div>
 
-      <!-- FLUJO DE EVENTOS -->
-      <div class="lg:col-span-2 bg-gray-800 p-4 rounded-lg border border-gray-700">
-        <h2 class="text-lg font-semibold mb-4 text-gray-300">Flujo de Eventos en Tiempo Real</h2>
-        <div id="logs" class="space-y-2 h-[640px] overflow-y-auto pr-2">
-          <p class="text-gray-500 text-sm italic">Esperando interacciones del ESP32 o Mercado Pago...</p>
+      <!-- COLUMNA DERECHA: SELECTOR DE EQUIPO, MÉTRICAS Y MONITOR INDIVIDUAL -->
+      <div class="lg:col-span-2 space-y-4">
+
+        <!-- BARRA DE SELECCIÓN DE TERMINALES -->
+        <div class="bg-gray-800 p-4 rounded-lg border border-gray-700">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+            <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">Seleccionar Terminal para Monitoreo</h2>
+            <span id="selected-device-badge" class="text-xs font-mono text-yellow-400">Ningún equipo seleccionado</span>
+          </div>
+          <div id="device-tabs" class="flex flex-wrap gap-2">
+            <p class="text-xs text-gray-500 italic">Vinculá una terminal para ver sus métricas y eventos...</p>
+          </div>
         </div>
-      </div>
 
-    </div>
-  </div>
+        <!-- CONTADORES Y MÉTRICAS FINANCIERAS DEL DISPOSITIVO SELECCIONADO -->
+        <div id="metrics-panel" class="hidden bg-gray-800 p-4 rounded-lg border border-gray-700">
+          <div class="flex justify-between items-center mb-3">
+            <h3 class="text-sm font-semibold text-gray-300">Resumen de Operaciones • <span id="metrics-device-title" class="text-yellow-400 font-mono"></span></h3>
+            <button id="btn-reset-metrics" class="text-[11px] text-gray-400 hover:text-red-400 transition">Reiniciar contadores</button>
+          </div>
 
-  <script>
-    const SUPABASE_URL = 'https://jgcjouqxopayronpayvs.supabase.co';
-    const SUPABASE_KEY = 'sb_publishable_lDbFZ8TE2dcWawH3MeK9Mw_kSD8IeaU';
-    const PUSHER_KEY = '76d1c54f58cec3e446e2';
-    const PUSHER_CLUSTER = 'sa1';
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div class="bg-gray-900 p-3 rounded border border-gray-700">
+              <p class="text-[11px] text-gray-400">Operaciones</p>
+              <p id="stat-total-ops" class="text-xl font-bold text-white font-mono mt-1">0</p>
+            </div>
+            <div class="bg-gray-900 p-3 rounded border border-gray-700">
+              <p class="text-[11px] text-gray-400">Ingresos Netos</p>
+              <p id="stat-net-income" class="text-xl font-bold text-green-400 font-mono mt-1">$0.00</p>
+            </div>
+            <div class="bg-gray-900 p-3 rounded border border-gray-700">
+              <p class="text-[11px] text-gray-400">Aprobados</p>
+              <p id="stat-approved" class="text-xl font-bold text-emerald-400 font-mono mt-1">0</p>
+            </div>
+            <div class="bg-gray-900 p-3 rounded border border-gray-700">
+              <p class="text-[11px] text-gray-400">No Aprobados</p>
+              <p id="stat-rejected" class="text-xl font-bold text-red-400 font-mono mt-1">0</p>
+            </div>
+            <div class="bg-gray-900 p-3 rounded border border-gray-700 col-span-2 sm:col-span-1">
+Desc. Comisión MP
+0%
+Último pago
+Monitor de Eventos en Tiempo Real
+Limpiar vista
 
-    const _supabase = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-
-    const loginScreen = document.getElementById('login-screen');
-    const dashboardScreen = document.getElementById('dashboard-screen');
-    const logsContainer = document.getElementById('logs');
-    let sessionJWT = null;
-    let currentUserId = null;
-    let pusherIniciado = false;
-
-    // Escapa texto para evitar inyección de HTML (XSS)
-    function esc(valor) {
-      return String(valor == null ? '' : valor)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    }
-
-    function authMsg(texto, ok) {
-      const el = document.getElementById('auth-msg');
-      el.textContent = texto;
-      el.className = 'text-xs text-center min-h-[1rem] ' + (ok ? 'text-green-400' : 'text-red-400');
-    }
-
-    function mostrarBanner(texto, tipo) {
-      const b = document.getElementById('banner');
-      b.textContent = texto;
-      b.className = 'mb-6 p-3 rounded-lg text-sm ' +
-        (tipo === 'ok' ? 'bg-green-900 text-green-200 border border-green-700' : 'bg-red-900 text-red-200 border border-red-700');
-    }
-
-    // ---------- SESIÓN ----------
-    _supabase.auth.onAuthStateChange((event, session) => {
-      if (session) {
-        sessionJWT = session.access_token;
-        currentUserId = session.user.id;
-        document.getElementById('user-email').innerText = 'Operador: ' + session.user.email;
-        loginScreen.classList.add('hidden');
-        dashboardScreen.classList.remove('hidden');
-        inicializarDashboard();
-        iniciarPusher();
-      } else {
-        sessionJWT = null;
-        dashboardScreen.classList.add('hidden');
-        loginScreen.classList.remove('hidden');
-      }
-    });
-
-    document.getElementById('btn-google-login').onclick = () => {
-      _supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: { redirectTo: window.location.origin + '/paneldecontrol' }
-      });
-    };
-
-    document.getElementById('btn-email-login').onclick = async () => {
-      const email = document.getElementById('auth-email').value.trim();
-      const password = document.getElementById('auth-password').value;
-      if (!email || !password) return authMsg('Completá email y contraseña.', false);
-      const { error } = await _supabase.auth.signInWithPassword({ email, password });
-      if (error) authMsg('No se pudo ingresar: ' + error.message, false);
-    };
-
-    document.getElementById('btn-email-signup').onclick = async () => {
-      const email = document.getElementById('auth-email').value.trim();
-      const password = document.getElementById('auth-password').value;
-      if (!email || password.length < 6) return authMsg('Ingresá un email y una contraseña de al menos 6 caracteres.', false);
-      const { data, error } = await _supabase.auth.signUp({
-        email, password,
-        options: { emailRedirectTo: window.location.origin + '/paneldecontrol' }
-      });
-      if (error) return authMsg('No se pudo crear la cuenta: ' + error.message, false);
-      if (!data.session) authMsg('Cuenta creada. Revisá tu email para confirmarla y luego ingresá.', true);
-    };
-
-    document.getElementById('btn-logout').onclick = () => _supabase.auth.signOut();
-
-    // ---------- DATOS DEL PANEL ----------
-    async function inicializarDashboard() {
-      aplicarVinculacionPendiente();
-      try {
-        const res = await fetch('/paneldecontrol/api/mis-datos', {
-          headers: { 'Authorization': 'Bearer ' + sessionJWT }
-        });
-        const datos = await res.json();
-        if (!res.ok) throw new Error(datos.error || 'Error al cargar datos');
-
-        const dispositivos = datos.dispositivos || [];
-        const tieneDispositivos = dispositivos.length > 0;
-
-        // Paso 1: lista de equipos vinculados (con botón Desvincular)
-        const lista = document.getElementById('devices-list');
-        lista.innerHTML = '';
-        dispositivos.forEach(d => {
-          const fila = document.createElement('div');
-          fila.className = 'flex items-center justify-between gap-2 px-2 py-1 bg-gray-900 border border-gray-600 rounded';
-          fila.innerHTML =
-            '<span class="text-xs font-mono text-yellow-400">' + esc(d.device_id) + '</span>' +
-            '<button class="btn-desvincular text-[11px] px-2 py-1 bg-red-700 hover:bg-red-600 text-white rounded font-semibold transition">Desvincular</button>';
-          fila.querySelector('.btn-desvincular').addEventListener('click', () => desvincularDispositivo(d.device_id));
-          lista.appendChild(fila);
-        });
-
-        // Paso 2: Mercado Pago
-        const mpContainer = document.getElementById('mp-status-container');
-        if (!tieneDispositivos) {
-          mpContainer.innerHTML = '<p class="text-xs text-gray-500 italic">Primero vinculá al menos una terminal (paso 1).</p>';
-        } else if (datos.mp_vinculado) {
-          mpContainer.innerHTML = '<span class="px-3 py-1 bg-green-500 text-xs font-semibold rounded-full text-gray-900">✓ CUENTA VINCULADA</span>';
-        } else {
-          mpContainer.innerHTML = '<a href="' + esc(datos.mp_oauth_url) + '" class="inline-block px-4 py-2 bg-blue-600 hover:bg-blue-500 font-bold text-xs text-white rounded transition shadow">Vincular Mercado Pago</a>';
-        }
-
-        // Paso 3: parámetros
-        const devContainer = document.getElementById('devices-container');
-        if (!tieneDispositivos || !datos.mp_vinculado) {
-          devContainer.innerHTML = '<p class="text-xs text-gray-500 italic">' +
-            (!tieneDispositivos ? 'Vinculá una terminal y tu cuenta de Mercado Pago para configurar.' : 'Vinculá tu cuenta de Mercado Pago (paso 2) para configurar.') + '</p>';
-          return;
-        }
-
-        devContainer.innerHTML = '';
-        dispositivos.forEach(dev => {
-          const card = document.createElement('div');
-          card.className = 'p-3 bg-gray-700 rounded border border-gray-600 space-y-3';
-          card.innerHTML =
-            '<div class="flex justify-between items-center">' +
-              '<div>' +
-                '<p class="font-bold text-sm text-yellow-400 font-mono">' + esc(dev.device_id) + '</p>' +
-                '<p class="text-xs text-gray-400">Modelo: ESP32-2432S028</p>' +
-              '</div>' +
-              '<span class="h-3 w-3 bg-green-400 rounded-full" title="Terminal vinculada"></span>' +
-            '</div>' +
-            '<div class="grid grid-cols-2 gap-2 pt-2 border-t border-gray-600">' +
-              '<div>' +
-                '<label class="text-[11px] text-gray-300 block">Monto ($ ARS)</label>' +
-                '<input type="number" min="1" class="input-monto bg-gray-800 border border-gray-600 text-xs rounded px-2 py-1 w-full text-white mt-1 font-mono" value="' + esc(dev.monto) + '">' +
-              '</div>' +
-              '<div>' +
-                '<label class="text-[11px] text-gray-300 block">Tiempo (Seg)</label>' +
-                '<input type="number" min="1" class="input-tiempo bg-gray-800 border border-gray-600 text-xs rounded px-2 py-1 w-full text-white mt-1 font-mono" value="' + esc(dev.tiempo) + '">' +
-              '</div>' +
-            '</div>' +
-            '<button class="btn-guardar w-full py-1.5 bg-gray-800 hover:bg-gray-900 text-yellow-400 text-xs rounded font-semibold transition border border-gray-600">Guardar Configuración</button>';
-
-          card.querySelector('.btn-guardar').addEventListener('click', () => {
-            guardarParametros(dev.device_id, card.querySelector('.input-monto').value, card.querySelector('.input-tiempo').value);
-          });
-          devContainer.appendChild(card);
-        });
-      } catch (err) {
-        console.error('Error cargando datos del panel:', err);
-        mostrarBanner('No se pudieron cargar tus datos. Recargá la página.', 'error');
-      }
-    }
-
-    document.getElementById('btn-add-device').onclick = async () => {
-      const idInput = document.getElementById('new-device-id');
-      const codeInput = document.getElementById('new-device-code');
-      const deviceId = idInput.value.trim();
-      const codigo = codeInput.value.trim();
-      if (!deviceId || !codigo) return mostrarBanner('Completá el ID y el código de vinculación.', 'error');
-
-      const res = await fetch('/paneldecontrol/api/vincular-dispositivo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
-        body: JSON.stringify({ deviceId, codigo })
-      });
-
-      if (res.ok) {
-        idInput.value = '';
-        codeInput.value = '';
-        mostrarBanner('Terminal vinculada correctamente.', 'ok');
-        inicializarDashboard();
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        mostrarBanner(errData.error || 'Error al vincular dispositivo', 'error');
-      }
-    };
-
-    async function guardarParametros(deviceId, monto, tiempo) {
-      const res = await fetch('/paneldecontrol/api/configurar-parametros', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
-        body: JSON.stringify({ deviceId, monto, tiempo })
-      });
-
-      if (res.ok) {
-        agregarEventoAlPanel({
-          timestamp: new Date().toLocaleTimeString('es-AR'),
-          origen: 'PANEL',
-          mensaje: 'Parámetros actualizados en ' + deviceId + ': $' + monto + ' / ' + tiempo + 's'
-        });
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        mostrarBanner(errData.error || 'No se pudieron guardar los cambios.', 'error');
-      }
-    }
-
-    async function desvincularDispositivo(deviceId) {
-      if (!confirm('¿Desvincular ' + deviceId + ' de tu cuenta?\n\nEl equipo dejará de cobrar hasta que se vincule de nuevo y volverá a los valores por defecto.')) return;
-
-      const res = await fetch('/paneldecontrol/api/desvincular-dispositivo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
-        body: JSON.stringify({ deviceId })
-      });
-
-      if (res.ok) {
-        mostrarBanner('Equipo ' + deviceId + ' desvinculado.', 'ok');
-        inicializarDashboard();
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        mostrarBanner(errData.error || 'No se pudo desvincular el equipo.', 'error');
-      }
-    }
-
-    // QR del equipo: llega como ?vincular=ID&codigo=XXXX. Se guarda durante el login y se precarga en el panel.
-    (function capturarVinculacionDelQR() {
-      try {
-        const q = new URLSearchParams(window.location.search);
-        if (q.get('vincular') && q.get('codigo')) {
-          sessionStorage.setItem('vinculacion_pendiente', JSON.stringify({ id: q.get('vincular'), codigo: q.get('codigo') }));
-          const u = new URL(window.location.href);
-          u.searchParams.delete('vincular');
-          u.searchParams.delete('codigo');
-          history.replaceState({}, '', u.pathname + u.search);
-        }
-      } catch (e) { /* sin sessionStorage: se ignora */ }
-    })();
-
-    function aplicarVinculacionPendiente() {
-      try {
-        const raw = sessionStorage.getItem('vinculacion_pendiente');
-        if (!raw) return;
-        sessionStorage.removeItem('vinculacion_pendiente');
-        const v = JSON.parse(raw);
-        document.getElementById('new-device-id').value = v.id || '';
-        document.getElementById('new-device-code').value = v.codigo || '';
-        mostrarBanner('Datos del equipo cargados desde el QR. Tocá "Vincular terminal" para confirmar.', 'ok');
-      } catch (e) { /* ignorar */ }
-    }
-
-    // ---------- EVENTOS EN TIEMPO REAL ----------
-    function agregarEventoAlPanel(data) {
-      if (logsContainer.innerHTML.includes('Esperando interacciones')) logsContainer.innerHTML = '';
-
-      const origen = String(data.origen || '');
-      let colorOrigen = 'bg-blue-600';
-      if (origen.includes('MP')) colorOrigen = 'bg-blue-500';
-      if (origen.startsWith('mtml')) colorOrigen = 'bg-yellow-500 text-gray-950';
-      if (origen.includes('SERVER') || origen.includes('PANEL')) colorOrigen = 'bg-green-600';
-      if (origen.includes('ERROR')) colorOrigen = 'bg-red-600';
-
-      const item = document.createElement('div');
-      item.className = 'p-3 border-l-4 border-yellow-500 bg-gray-700 rounded text-sm flex flex-col md:flex-row md:items-center justify-between gap-2';
-      item.innerHTML =
-        '<span class="text-gray-400 font-mono text-xs">[' + esc(data.timestamp) + ']</span>' +
-        '<span class="px-2 py-0.5 rounded text-xs font-bold ' + colorOrigen + '">' + esc(origen) + '</span>' +
-        '<span class="text-gray-200">' + esc(data.message || data.mensaje) + '</span>';
-      logsContainer.insertBefore(item, logsContainer.firstChild);
-    }
-
-    // Canal PRIVADO: cada usuario ve solo los eventos de sus equipos
-    function iniciarPusher() {
-      if (pusherIniciado) return;
-      pusherIniciado = true;
-      const pusher = new Pusher(PUSHER_KEY, {
-        cluster: PUSHER_CLUSTER,
-        forceTLS: true,
-        channelAuthorization: {
-          endpoint: '/paneldecontrol/api/pusher-auth',
-          headersProvider: () => ({ 'Authorization': 'Bearer ' + sessionJWT })
-        }
-      });
-      const channel = pusher.subscribe('private-user-' + currentUserId);
-      channel.bind('nuevo-evento', agregarEventoAlPanel);
-    }
-
-    // Mensajes al volver de Mercado Pago
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('mp_connected')) setTimeout(() => mostrarBanner('Mercado Pago vinculado correctamente.', 'ok'), 300);
-    if (params.get('error')) setTimeout(() => mostrarBanner('No se pudo vincular Mercado Pago. Intentá de nuevo.', 'error'), 300);
-  </script>
-</body>
-</html>
+Seleccioná una terminal arriba para ver sus eventos en vivo...
+const SUPABASE_URL = 'supabase.co';
+const SUPABASE_KEY = 'sb_publishable_lDbFZ8TE2dcWawH3MeK9Mw_kSD8IeaU';
+const PUSHER_KEY = '76d1c54f58cec3e446e2';
+const PUSHER_CLUSTER = 'sa1';
+const _supabase = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const loginScreen = document.getElementById('login-screen');
+const dashboardScreen = document.getElementById('dashboard-screen');
+const logsContainer = document.getElementById('logs');
+let sessionJWT = null;
+let currentUserId = null;
+let pusherIniciado = false;
+// Estado de dispositivos, logs individuales y métricas
+let listaDispositivos = [];
+let selectedDeviceId = null;
+const logsPorDispositivo = {}; // { 'mtml-26oc-0001': [ {timestamp, origen, mensaje}, ... ] }
+// Mapa y coordenadas seleccionadas
+let mapaLeaflet = null;
+let marcadorUbicacion = null;
+let selectedLat = -26.9961;
+let selectedLng = -54.4822;
+function esc(valor) {
+return String(valor == null ? '' : valor)
+.replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>')
+.replace(/"/g, '"').replace(/'/g, ''');
+}
+function authMsg(texto, ok) {
+const el = document.getElementById('auth-msg');
+el.textContent = texto;
+el.className = 'text-xs text-center min-h-[1rem] ' + (ok ? 'text-green-400' : 'text-red-400');
+}
+function mostrarBanner(texto, tipo) {
+const b = document.getElementById('banner');
+b.textContent = texto;
+b.className = 'mb-6 p-3 rounded-lg text-sm ' +
+(tipo === 'ok' ? 'bg-green-900 text-green-200 border border-green-700' : 'bg-red-900 text-red-200 border border-red-700');
+}
+// ---------- MAPA INTERACTIVO (LEAFLET + NOMINATIM) ----------
+function inicializarMapa() {
+if (mapaLeaflet) {
+setTimeout(function() { mapaLeaflet.invalidateSize(); }, 200);
+return;
+}
+mapaLeaflet = L.map('mapa-ubicacion').setView([selectedLat, selectedLng], 14);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+attribution: '© OpenStreetMap'
+}).addTo(mapaLeaflet);
+marcadorUbicacion = L.marker([selectedLat, selectedLng], { draggable: true }).addTo(mapaLeaflet);
+function actualizarPosicion(lat, lng) {
+selectedLat = Number(lat.toFixed(6));
+selectedLng = Number(lng.toFixed(6));
+document.getElementById('coords-display').textContent = 'Lat: ' + selectedLat + ' | Lng: ' + selectedLng;
+obtenerDireccionDesdeCoords(selectedLat, selectedLng);
+}
+marcadorUbicacion.on('dragend', function(e) {
+const pos = e.target.getLatLng();
+actualizarPosicion(pos.lat, pos.lng);
+});
+mapaLeaflet.on('click', function(e) {
+marcadorUbicacion.setLatLng(e.latlng);
+actualizarPosicion(e.latlng.lat, e.latlng.lng);
+});
+actualizarPosicion(selectedLat, selectedLng);
+}
+async function obtenerDireccionDesdeCoords(lat, lng) {
+const inputDir = document.getElementById('new-device-address');
+inputDir.value = 'Buscando dirección...';
+try {
+const res = await fetch('openstreetmap.org' + lat + '&lon=' + lng);
+const data = await res.json();
+if (data && data.address) {
+const road = data.address.road || 'Calle Principal';
+const house = data.address.house_number || '100';
+const city = data.address.city || data.address.town || data.address.village || 'San Vicente';
+const state = data.address.state || 'Misiones';
+inputDir.value = road + ' ' + house + ', ' + city + ', ' + state;
+} else {
+inputDir.value = 'Ubicación (' + lat + ', ' + lng + ')';
+}
+} catch (e) {
+inputDir.value = 'Ubicación (' + lat + ', ' + lng + ')';
+}
+}
+document.getElementById('btn-geolocalizar').onclick = function() {
+if (!navigator.geolocation) {
+return mostrarBanner('Tu navegador no soporta geolocalización.', 'error');
+}
+navigator.geolocation.getCurrentPosition(function(pos) {
+const lat = pos.coords.latitude;
+const lng = pos.coords.longitude;
+mapaLeaflet.setView([lat, lng], 16);
+marcadorUbicacion.setLatLng([lat, lng]);
+selectedLat = Number(lat.toFixed(6));
+selectedLng = Number(lng.toFixed(6));
+document.getElementById('coords-display').textContent = 'Lat: ' + selectedLat + ' | Lng: ' + selectedLng;
+obtenerDireccionDesdeCoords(selectedLat, selectedLng);
+}, function() {
+mostrarBanner('No se pudo obtener tu ubicación GPS. Marcá el punto manualmente en el mapa.', 'error');
+});
+};
+// ---------- MÉTRICAS POR DISPOSITIVO (LOCALSTORAGE) ----------
+function obtenerMetricas(deviceId) {
+try {
+const raw = localStorage.getItem('mtml_metrics_' + deviceId);
+if (raw) return JSON.parse(raw);
+} catch (e) {}
+return { totalOps: 0, netIncome: 0, approved: 0, rejected: 0, lastFeePercent: 0, avgFeePercent: 0, feeSum: 0 };
+}
+function guardarMetricas(deviceId, data) {
+try {
+localStorage.setItem('mtml_metrics_' + deviceId, JSON.stringify(data));
+} catch (e) {}
+}
+function actualizarPanelMetricas() {
+const panel = document.getElementById('metrics-panel');
+if (!selectedDeviceId) {
+panel.classList.add('hidden');
+return;
+}
+panel.classList.remove('hidden');
+document.getElementById('metrics-device-title').textContent = selectedDeviceId;
+const m = obtenerMetricas(selectedDeviceId);
+document.getElementById('stat-total-ops').textContent = m.totalOps;
+document.getElementById('stat-net-income').textContent = '$' + Number(m.netIncome).toFixed(2);
+document.getElementById('stat-approved').textContent = m.approved;
+document.getElementById('stat-rejected').textContent = m.rejected;
+document.getElementById('stat-fee-percent').textContent = m.lastFeePercent + '%';
+document.getElementById('stat-fee-sub').textContent = m.approved > 0 ? ('Prom: ' + m.avgFeePercent + '%') : 'Sin cobros aún';
+}
+document.getElementById('btn-reset-metrics').onclick = function() {
+if (!selectedDeviceId) return;
+if (!confirm('¿Reiniciar los contadores locales de ' + selectedDeviceId + '?')) return;
+guardarMetricas(selectedDeviceId, { totalOps: 0, netIncome: 0, approved: 0, rejected: 0, lastFeePercent: 0, avgFeePercent: 0, feeSum: 0 });
+actualizarPanelMetricas();
+};
+// ---------- SESIÓN ----------
+_supabase.auth.onAuthStateChange(function(event, session) {
+if (session) {
+sessionJWT = session.access_token;
+currentUserId = session.user.id;
+document.getElementById('user-email').innerText = 'Operador: ' + session.user.email;
+loginScreen.classList.add('hidden');
+dashboardScreen.classList.remove('hidden');
+inicializarMapa();
+inicializarDashboard();
+iniciarPusher();
+} else {
+sessionJWT = null;
+dashboardScreen.classList.add('hidden');
+loginScreen.classList.remove('hidden');
+}
+});
+document.getElementById('btn-google-login').onclick = function() {
+_supabase.auth.signInWithOAuth({
+provider: 'google',
+options: { redirectTo: window.location.origin + '/paneldecontrol' }
+});
+};
+document.getElementById('btn-email-login').onclick = async function() {
+const email = document.getElementById('auth-email').value.trim();
+const password = document.getElementById('auth-password').value;
+if (!email || !password) return authMsg('Completá email y contraseña.', false);
+const { error } = await _supabase.auth.signInWithPassword({ email: email, password: password });
+if (error) authMsg('No se pudo ingresar: ' + error.message, false);
+};
+document.getElementById('btn-email-signup').onclick = async function() {
+const email = document.getElementById('auth-email').value.trim();
+const password = document.getElementById('auth-password').value;
+if (!email || password.length < 6) return authMsg('Ingresá un email y una contraseña de al menos 6 caracteres.', false);
+const { data, error } = await _supabase.auth.signUp({
+email: email, password: password,
+options: { emailRedirectTo: window.location.origin + '/paneldecontrol' }
+});
+if (error) return authMsg('No se pudo crear la cuenta: ' + error.message, false);
+if (!data.session) authMsg('Cuenta creada. Revisá tu email para confirmarla y luego ingresá.', true);
+};
+document.getElementById('btn-logout').onclick = function() { _supabase.auth.signOut(); };
+// ---------- SELECTOR DE PESTAÑAS Y MONITOR INDIVIDUAL ----------
+function renderizarTabsDispositivos() {
+const tabsContainer = document.getElementById('device-tabs');
+const badge = document.getElementById('selected-device-badge');
+tabsContainer.innerHTML = '';
+if (listaDispositivos.length === 0) {
+selectedDeviceId = null;
+badge.textContent = 'Ningún equipo vinculado';
+tabsContainer.innerHTML = 'Vinculá una terminal para ver sus métricas y eventos...';
+actualizarPanelMetricas();
+renderizarMonitorSeleccionado();
+return;
+}
+// Si no hay ninguno seleccionado o el seleccionado ya no existe, elegir el primero
+const existe = listaDispositivos.some(function(d) { return d.device_id === selectedDeviceId; });
+if (!selectedDeviceId || !existe) {
+selectedDeviceId = listaDispositivos.device_id;
+}
+badge.textContent = 'Monitoreando: ' + selectedDeviceId;
+listaDispositivos.forEach(function(d) {
+const activo = d.device_id === selectedDeviceId;
+const btn = document.createElement('button');
+btn.className = 'px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition flex items-center gap-2 ' +
+(activo ? 'bg-yellow-500 text-gray-950 shadow-md' : 'bg-gray-900 text-gray-300 border border-gray-600 hover:border-yellow-500');
+btn.innerHTML = '' + esc(d.device_id);
+btn.onclick = function() {
+selectedDeviceId = d.device_id;
+renderizarTabsDispositivos();
+};
+tabsContainer.appendChild(btn);
+});
+actualizarPanelMetricas();
+renderizarMonitorSeleccionado();
+}
+function renderizarMonitorSeleccionado() {
+logsContainer.innerHTML = '';
+if (!selectedDeviceId) {
+logsContainer.innerHTML = 'Seleccioná una terminal arriba para ver sus eventos en vivo...';
+return;
+}
+const historial = logsPorDispositivo[selectedDeviceId] || [];
+if (historial.length === 0) {
+logsContainer.innerHTML = 'Esperando interacciones de ' + esc(selectedDeviceId) + ' o Mercado Pago...';
+return;
+}
+historial.forEach(function(ev) {
+logsContainer.appendChild(crearElementoLog(ev));
+});
+}
+function crearElementoLog(data) {
+const origen = String(data.origen || '');
+let colorOrigen = 'bg-blue-600';
+if (origen.indexOf('MP') !== -1) colorOrigen = 'bg-blue-500';
+if (origen.indexOf('mtml') === 0) colorOrigen = 'bg-yellow-500 text-gray-950';
+if (origen.indexOf('SERVER') !== -1 || origen.indexOf('PANEL') !== -1) colorOrigen = 'bg-green-600';
+if (origen.indexOf('ERROR') !== -1) colorOrigen = 'bg-red-600';
+const item = document.createElement('div');
+item.className = 'p-3 border-l-4 border-yellow-500 bg-gray-700 rounded text-sm flex flex-col md:flex-row md:items-center justify-between gap-2';
+item.innerHTML =
+'[' + esc(data.timestamp) + ']' +
+'' + esc(origen) + '' +
+'' + esc(data.message || data.mensaje) + '';
+return item;
+}
+function registrarEventoEnMemoria(data) {
+// Determinar a qué dispositivo pertenece el evento
+let devId = data.device_id;
+if (!devId) {
+// Intentar deducirlo del texto del mensaje o del origen
+const textoCompleto = String(data.origen || '') + ' ' + String(data.mensaje || data.message || '');
+const encontrado = listaDispositivos.find(function(d) { return textoCompleto.indexOf(d.device_id) !== -1; });
+devId = encontrado ? encontrado.device_id : selectedDeviceId;
+}
+if (!devId) return;
+if (!logsPorDispositivo[devId]) logsPorDispositivo[devId] = [];
+logsPorDispositivo[devId].unshift(data);
+// Si el evento pertenece al dispositivo que estamos viendo ahora, renderizarlo
+if (devId === selectedDeviceId) {
+if (logsContainer.innerHTML.indexOf('Esperando interacciones') !== -1) {
+logsContainer.innerHTML = '';
+}
+logsContainer.insertBefore(crearElementoLog(data), logsContainer.firstChild);
+}
+}
+document.getElementById('btn-clear-logs').onclick = function() {
+if (!selectedDeviceId) return;
+logsPorDispositivo[selectedDeviceId] = [];
+renderizarMonitorSeleccionado();
+};
+// ---------- DATOS DEL PANEL ----------
+async function inicializarDashboard() {
+aplicarVinculacionPendiente();
+try {
+const res = await fetch('/paneldecontrol/api/mis-datos', {
+headers: { 'Authorization': 'Bearer ' + sessionJWT }
+});
+const datos = await res.json();
+if (!res.ok) throw new Error(datos.error || 'Error al cargar datos');
+listaDispositivos = datos.dispositivos || [];
+const tieneDispositivos = listaDispositivos.length > 0;
+// Actualizar pestañas y monitor individual
+renderizarTabsDispositivos();
+// Paso 1: lista de equipos vinculados
+const lista = document.getElementById('devices-list');
+lista.innerHTML = '';
+listaDispositivos.forEach(function(d) {
+const fila = document.createElement('div');
+fila.className = 'flex items-center justify-between gap-2 px-2.5 py-1.5 bg-gray-900 border border-gray-600 rounded';
+fila.innerHTML =
+'' +
+'' + esc(d.device_id) + '' +
+'' + esc(d.ubicacion_direccion || 'Sin ubicación') + '' +
+'' +
+'Desvincular';
+fila.querySelector('.btn-desvincular').addEventListener('click', function() { desvincularDispositivo(d.device_id); });
+lista.appendChild(fila);
+});
+// Paso 2: Mercado Pago
+const mpContainer = document.getElementById('mp-status-container');
+if (!tieneDispositivos) {
+mpContainer.innerHTML = 'Primero vinculá al menos una terminal (paso 1).';
+} else if (datos.mp_vinculado) {
+mpContainer.innerHTML = '✓ CUENTA VINCULADA';
+} else {
+mpContainer.innerHTML = 'Vincular Mercado Pago';
+}
+// Paso 3: parámetros
+const devContainer = document.getElementById('devices-container');
+if (!tieneDispositivos || !datos.mp_vinculado) {
+devContainer.innerHTML = '' +
+(!tieneDispositivos ? 'Vinculá una terminal y tu cuenta de Mercado Pago para configurar.' : 'Vinculá tu cuenta de Mercado Pago (paso 2) para configurar.') + '';
+return;
+}
+devContainer.innerHTML = '';
+listaDispositivos.forEach(function(dev) {
+const card = document.createElement('div');
+card.className = 'p-3 bg-gray-700 rounded border border-gray-600 space-y-3';
+card.innerHTML =
+'' +
+'' +
+'' + esc(dev.device_id) + '' +
+'' + esc(dev.ubicacion_direccion || '') + '' +
+'' +
+'' + esc(dev.external_pos_id || 'POS OK') + '' +
+'' +
+'' +
+'' +
+'Monto ($ ARS)' +
+'' +
+'' +
+'' +
+'Tiempo (Seg)' +
+'' +
+'' +
+'' +
+'Guardar Configuración';
+card.querySelector('.btn-guardar').addEventListener('click', function() {
+guardarParametros(dev.device_id, card.querySelector('.input-monto').value, card.querySelector('.input-tiempo').value);
+});
+devContainer.appendChild(card);
+});
+} catch (err) {
+console.error('Error cargando datos del panel:', err);
+mostrarBanner('No se pudieron cargar tus datos. Recargá la página.', 'error');
+}
+}
+document.getElementById('btn-add-device').onclick = async function() {
+const idInput = document.getElementById('new-device-id');
+const codeInput = document.getElementById('new-device-code');
+const addrInput = document.getElementById('new-device-address');
+const deviceId = idInput.value.trim();
+const codigo = codeInput.value.trim();
+const direccion = addrInput.value.trim();
+if (!deviceId || !codigo) return mostrarBanner('Completá el ID y el código de vinculación.', 'error');
+if (!direccion || !selectedLat || !selectedLng) return mostrarBanner('Seleccioná la ubicación del dispenser en el mapa.', 'error');
+const res = await fetch('/paneldecontrol/api/vincular-dispositivo', {
+method: 'POST',
+headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
+body: JSON.stringify({
+deviceId: deviceId,
+codigo: codigo,
+direccion: direccion,
+lat: selectedLat,
+lng: selectedLng
+})
+});
+if (res.ok) {
+idInput.value = '';
+codeInput.value = '';
+selectedDeviceId = deviceId.toLowerCase();
+mostrarBanner('Terminal vinculada correctamente en ' + direccion, 'ok');
+inicializarDashboard();
+} else {
+const errData = await res.json().catch(function() { return {}; });
+mostrarBanner(errData.error || 'Error al vincular dispositivo', 'error');
+}
+};
+async function guardarParametros(deviceId, monto, tiempo) {
+const res = await fetch('/paneldecontrol/api/configurar-parametros', {
+method: 'POST',
+headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
+body: JSON.stringify({ deviceId: deviceId, monto: monto, tiempo: tiempo })
+});
+if (res.ok) {
+registrarEventoEnMemoria({
+timestamp: new Date().toLocaleTimeString('es-AR'),
+origen: 'PANEL',
+device_id: deviceId,
+mensaje: 'Parámetros actualizados: $' + monto + ' / ' + tiempo + 's'
+});
+} else {
+const errData = await res.json().catch(function() { return {}; });
+mostrarBanner(errData.error || 'No se pudieron guardar los cambios.', 'error');
+}
+}
+async function desvincularDispositivo(deviceId) {
+if (!confirm('¿Desvincular ' + deviceId + ' de tu cuenta?\n\nEl equipo dejará de cobrar hasta que se vincule de nuevo y volverá a los valores por defecto.')) return;
+const res = await fetch('/paneldecontrol/api/desvincular-dispositivo', {
+method: 'POST',
+headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
+body: JSON.stringify({ deviceId: deviceId })
+});
+if (res.ok) {
+mostrarBanner('Equipo ' + deviceId + ' desvinculado.', 'ok');
+inicializarDashboard();
+} else {
+const errData = await res.json().catch(function() { return {}; });
+mostrarBanner(errData.error || 'No se pudo desvincular el equipo.', 'error');
+}
+}
+(function capturarVinculacionDelQR() {
+try {
+const q = new URLSearchParams(window.location.search);
+if (q.get('vincular') && q.get('codigo')) {
+sessionStorage.setItem('vinculacion_pendiente', JSON.stringify({ id: q.get('vincular'), codigo: q.get('codigo') }));
+const u = new URL(window.location.href);
+u.searchParams.delete('vincular');
+u.searchParams.delete('codigo');
+history.replaceState({}, '', u.pathname + u.search);
+}
+} catch (e) {}
+})();
+function aplicarVinculacionPendiente() {
+try {
+const raw = sessionStorage.getItem('vinculacion_pendiente');
+if (!raw) return;
+sessionStorage.removeItem('vinculacion_pendiente');
+const v = JSON.parse(raw);
+document.getElementById('new-device-id').value = v.id || '';
+document.getElementById('new-device-code').value = v.codigo || '';
+mostrarBanner('Datos del equipo cargados desde el QR. Marcá su ubicación en el mapa y tocá "Vincular terminal".', 'ok');
+} catch (e) {}
+}
+// ---------- WEBSOCKET (PUSHER): EVENTOS Y MÉTRICAS ----------
+function iniciarPusher() {
+if (pusherIniciado) return;
+pusherIniciado = true;
+const pusher = new Pusher(PUSHER_KEY, {
+cluster: PUSHER_CLUSTER,
+forceTLS: true,
+channelAuthorization: {
+endpoint: '/paneldecontrol/api/pusher-auth',
+headersProvider: function() { return { 'Authorization': 'Bearer ' + sessionJWT }; }
+}
+});
+const channel = pusher.subscribe('private-user-' + currentUserId);
+// 1. Logs en tiempo real separados por equipo
+channel.bind('nuevo-evento', registrarEventoEnMemoria);
+// 2. Actualización de contadores y comisiones de Mercado Pago
+channel.bind('metrica-pago', function(data) {
+if (!data || !data.device_id) return;
+const m = obtenerMetricas(data.device_id);
+m.totalOps += 1;
+if (data.aprobado) {
+m.approved += 1;
+m.netIncome = Number((m.netIncome + Number(data.monto_neto || 0)).toFixed(2));
+m.lastFeePercent = Number(data.porcentaje_comision || 0);
+m.feeSum = Number((m.feeSum + m.lastFeePercent).toFixed(2));
+m.avgFeePercent = Number((m.feeSum / m.approved).toFixed(2));
+} else {
+m.rejected += 1;
+}
+guardarMetricas(data.device_id, m);
+if (data.device_id === selectedDeviceId) {
+actualizarPanelMetricas();
+}
+});
+}
+const params = new URLSearchParams(window.location.search);
+if (params.get('mp_connected')) setTimeout(function() { mostrarBanner('Mercado Pago vinculado y sucursales creadas correctamente.', 'ok'); }, 300);
+if (params.get('error')) setTimeout(function() { mostrarBanner('No se pudo vincular Mercado Pago. Intentá de nuevo.', 'error'); }, 300);
