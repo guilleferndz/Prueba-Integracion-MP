@@ -15,7 +15,7 @@ app.use(express.urlencoded({ extended: false }));
 // CONFIGURACIÓN
 // ==========================================
 const BASE_URL = 'https://puntoelectrico.ar';
-const MP_REDIRECT_URI = `${BASE_URL}/api/auth/callback`;
+const MP_REDIRECT_URI = BASE_URL + '/api/auth/callback';
 const MP_API = 'https://api.mercadopago.com';
 const STATE_SECRET = process.env.OAUTH_STATE_SECRET || process.env.MERCADO_PAGO_CLIENT_SECRET;
 
@@ -86,21 +86,23 @@ async function requireAuth(req, res, next) {
 
 function emitirLog(usuarioId, origen, mensaje) {
   if (!usuarioId) return;
-  pusher.trigger(`private-user-${usuarioId}`, 'nuevo-evento', {
+  pusher.trigger('private-user-' + usuarioId, 'nuevo-evento', {
     timestamp: new Date().toLocaleTimeString('es-AR'),
-    origen,
-    mensaje
+    origen: origen,
+    mensaje: mensaje
   }).catch(err => console.error('Error en Pusher logs:', err));
 }
 
 function firmarState(userId) {
   const payload = Buffer.from(JSON.stringify({ u: userId, e: Date.now() + 10 * 60 * 1000 })).toString('base64url');
   const sig = crypto.createHmac('sha256', STATE_SECRET).update(payload).digest('base64url');
-  return `${payload}.${sig}`;
+  return payload + '.' + sig;
 }
 
 function verificarState(state) {
-  const [payload, sig] = String(state || '').split('.');
+  const partes = String(state || '').split('.');
+  const payload = partes[0];
+  const sig = partes[1];
   if (!payload || !sig) return null;
   const esperado = crypto.createHmac('sha256', STATE_SECRET).update(payload).digest('base64url');
   const a = Buffer.from(sig);
@@ -110,7 +112,7 @@ function verificarState(state) {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
     if (!data.u || data.e < Date.now()) return null;
     return data.u;
-  } catch {
+  } catch (e) {
     return null;
   }
 }
@@ -140,14 +142,12 @@ async function autenticarEquipo(deviceId, secreto) {
 // FUNCIÓN: CREAR SUCURSAL (STORE) Y CAJA (POS) EN MERCADO PAGO
 // ==========================================
 async function configurarSucursalYCajaMP(device, mpUserId, accessToken) {
-  // Si ya tiene caja creada, no repetir
   if (device.external_pos_id && device.mp_pos_id) return true;
 
   const cleanId = device.device_id.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-  const externalStoreId = `STORE${cleanId}`;
-  const externalPosId = `POS${cleanId}`;
+  const externalStoreId = 'STORE' + cleanId;
+  const externalPosId = 'POS' + cleanId;
 
-  // Coordenadas elegidas por el usuario (o respaldo si no llegaron)
   const lat = Number(device.ubicacion_lat) || -26.9961;
   const lng = Number(device.ubicacion_lng) || -54.4822;
   const calle = device.ubicacion_calle || 'Av. Principal';
@@ -156,14 +156,14 @@ async function configurarSucursalYCajaMP(device, mpUserId, accessToken) {
   const provincia = device.ubicacion_provincia || 'Misiones';
 
   // 1. Crear Sucursal (Store)
-  const storeRes = await fetch(`${MP_API}/users/${encodeURIComponent(mpUserId)}/stores`, {
+  const storeRes = await fetch(MP_API + '/users/' + encodeURIComponent(mpUserId) + '/stores', {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${accessToken}`,
+      'Authorization': 'Bearer ' + accessToken,
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
-      name: `Punto Vending ${device.device_id}`,
+      name: 'Punto Vending ' + device.device_id,
       external_id: externalStoreId,
       location: {
         street_number: String(numero),
@@ -172,7 +172,7 @@ async function configurarSucursalYCajaMP(device, mpUserId, accessToken) {
         state_name: String(provincia),
         latitude: lat,
         longitude: lng,
-        reference: device.ubicacion_direccion || `Dispenser ${device.device_id}`
+        reference: device.ubicacion_direccion || ('Dispenser ' + device.device_id)
       }
     })
   });
@@ -184,16 +184,16 @@ async function configurarSucursalYCajaMP(device, mpUserId, accessToken) {
   }
 
   // 2. Crear Caja (POS) dentro de la Sucursal recién creada
-  const posRes = await fetch(`${MP_API}/pos`, {
+  const posRes = await fetch(MP_API + '/pos', {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${accessToken}`,
+      'Authorization': 'Bearer ' + accessToken,
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
-      name: `Caja ${device.device_id}`,
+      name: 'Caja ' + device.device_id,
       fixed_amount: true,
-      category: 621102, // Rubro general / máquinas expendedoras
+      category: 621102,
       store_id: storeData.id,
       external_store_id: externalStoreId,
       external_id: externalPosId
@@ -241,35 +241,34 @@ app.post('/paneldecontrol/api/crear-qr', async (req, res) => {
       return res.status(400).json({ error: 'El equipo todavía no fue vinculado a una cuenta', code: 'SIN_DUENO' });
     }
 
-    const tokenCliente = device.usuarios?.mp_access_token;
-    const mpUserId = device.usuarios?.mp_user_id;
+    const tokenCliente = device.usuarios && device.usuarios.mp_access_token;
+    const mpUserId = device.usuarios && device.usuarios.mp_user_id;
 
     if (!tokenCliente || !mpUserId) {
       emitirLog(device.usuario_id, deviceId, 'Fallo: Mercado Pago no está vinculado');
       return res.status(400).json({ error: 'El dueño del equipo no configuró Mercado Pago', code: 'SIN_MP' });
     }
 
-    // Si por algún motivo aún no tiene sucursal/caja creada, la crea ahora
     if (!device.external_pos_id) {
       await configurarSucursalYCajaMP(device, mpUserId, tokenCliente);
       const { data: updatedDev } = await supabase
         .from('dispositivos').select('external_pos_id').eq('device_id', deviceId).single();
-      device.external_pos_id = updatedDev?.external_pos_id;
+      device.external_pos_id = updatedDev && updatedDev.external_pos_id;
     }
 
-    emitirLog(device.usuario_id, deviceId, `Solicitó QR In-Store. Monto: $${device.monto}`);
+    emitirLog(device.usuario_id, deviceId, 'Solicitó QR In-Store. Monto: $' + device.monto);
 
-    const mpResponse = await fetch(`${MP_API}/v1/orders`, {
+    const mpResponse = await fetch(MP_API + '/v1/orders', {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${tokenCliente}`,
+        'Authorization': 'Bearer ' + tokenCliente,
         'Content-Type': 'application/json',
         'X-Idempotency-Key': crypto.randomUUID()
       },
       body: JSON.stringify({
         type: 'qr',
         total_amount: String(Number(device.monto).toFixed(2)),
-        description: `Vending Dispenser ${deviceId}`,
+        description: 'Vending Dispenser ' + deviceId,
         external_reference: deviceId,
         config: {
           qr: {
@@ -279,11 +278,11 @@ app.post('/paneldecontrol/api/crear-qr', async (req, res) => {
         },
         transactions: {
           payments: [
-{ amount: String(Number(device.monto).toFixed(2)) }
-]
-},
-items: [{
-title: Vending Dispenser ${deviceId},
+            { amount: String(Number(device.monto).toFixed(2)) }
+          ]
+        },
+        items: [{
+title: 'Vending Dispenser ' + deviceId,
 unit_price: String(Number(device.monto).toFixed(2)),
 quantity: 1,
 unit_measure: 'unit'
@@ -305,9 +304,9 @@ const pagosProcesados = new Set();
 app.post('/api/webhook', async (req, res) => {
 res.sendStatus(200);
 try {
-const type = req.body?.type || req.query.type || req.query.topic;
-const orderId = req.body?.data?.id || req.query['data.id'];
-const mpUserId = String(req.body?.user_id || '');
+const type = (req.body && req.body.type) || req.query.type || req.query.topic;
+const orderId = (req.body && req.body.data && req.body.data.id) || req.query['data.id'];
+const mpUserId = String((req.body && req.body.user_id) || '');
 if (type !== 'order' || !orderId || !mpUserId) return;
 if (pagosProcesados.has(String(orderId))) return;
 const { data: usuario } = await supabase
@@ -315,9 +314,9 @@ const { data: usuario } = await supabase
 .select('id, mp_access_token')
 .eq('mp_user_id', mpUserId)
 .maybeSingle();
-if (!usuario?.mp_access_token) return;
-const orderResponse = await fetch(${MP_API}/v1/orders/${encodeURIComponent(orderId)}, {
-headers: { 'Authorization': Bearer ${usuario.mp_access_token} }
+if (!usuario || !usuario.mp_access_token) return;
+const orderResponse = await fetch(MP_API + '/v1/orders/' + encodeURIComponent(orderId), {
+headers: { 'Authorization': 'Bearer ' + usuario.mp_access_token }
 });
 const orderInfo = await orderResponse.json();
 if (!orderResponse.ok) return;
@@ -329,16 +328,16 @@ const { data: device } = await supabase
 .eq('device_id', deviceId)
 .single();
 if (!device) return;
-emitirLog(device.usuario_id, 'MP_WEBHOOK', Orden ${orderId} - ${deviceId} - Estado: ${orderInfo.status});
+emitirLog(device.usuario_id, 'MP_WEBHOOK', 'Orden ' + orderId + ' - ' + deviceId + ' - Estado: ' + orderInfo.status);
 if (orderInfo.status === 'processed') {
 pagosProcesados.add(String(orderId));
 const tiempoActivacion = device.tiempo || 5;
-await pusher.trigger(device-${deviceId}, 'pago-aprobado', {
+await pusher.trigger('device-' + deviceId, 'pago-aprobado', {
 status: 'approved',
 amount: orderInfo.total_amount,
 tiempo: tiempoActivacion
 });
-emitirLog(device.usuario_id, 'SERVER', Activación de ${tiempoActivacion}s enviada a ${deviceId});
+emitirLog(device.usuario_id, 'SERVER', 'Activación de ' + tiempoActivacion + 's enviada a ' + deviceId);
 }
 } catch (error) {
 console.error('Error procesando Webhook:', error);
@@ -353,7 +352,7 @@ if (!code || !state) return res.status(400).send('Faltan parámetros OAuth oblig
 const userId = verificarState(state);
 if (!userId) return res.status(400).send('State inválido o vencido. Volvé a intentar desde el panel.');
 try {
-const response = await fetch(${MP_API}/oauth/token, {
+const response = await fetch(MP_API + '/oauth/token', {
 method: 'POST',
 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
 body: new URLSearchParams({
@@ -386,10 +385,10 @@ const { data: dispositivos } = await supabase
 for (const dev of (dispositivos || [])) {
 try {
 await configurarSucursalYCajaMP(dev, mpUserId, tokenData.access_token);
-emitirLog(userId, 'SERVER', Sucursal y Caja creadas en MP para ${dev.device_id});
+emitirLog(userId, 'SERVER', 'Sucursal y Caja creadas en MP para ' + dev.device_id);
 } catch (e) {
-console.error(Error configurando MP para ${dev.device_id}:, e.message);
-emitirLog(userId, 'ERROR', No se pudo crear Sucursal/Caja para ${dev.device_id}: ${e.message});
+console.error('Error configurando MP para ' + dev.device_id + ':', e.message);
+emitirLog(userId, 'ERROR', 'No se pudo crear Sucursal/Caja para ' + dev.device_id + ': ' + e.message);
 }
 }
 res.redirect('/paneldecontrol?mp_connected=true');
@@ -403,7 +402,7 @@ res.redirect('/paneldecontrol?error=mp_auth_failed');
 // ==========================================
 app.post('/paneldecontrol/api/pusher-auth', requireAuth, (req, res) => {
 const { socket_id, channel_name } = req.body;
-if (channel_name !== private-user-${req.user.id}) {
+if (channel_name !== 'private-user-' + req.user.id) {
 return res.status(403).json({ error: 'Canal no permitido' });
 }
 res.send(pusher.authorizeChannel(socket_id, channel_name));
@@ -417,13 +416,13 @@ const { data: dispositivos } = await supabase
 .select('device_id, monto, tiempo, ubicacion_direccion, external_pos_id')
 .eq('usuario_id', req.user.id);
 const tieneDispositivos = (dispositivos || []).length > 0;
-const mpVinculado = !!usuario?.mp_access_token;
+const mpVinculado = Boolean(usuario && usuario.mp_access_token);
 let oauthUrl = null;
 if (tieneDispositivos && !mpVinculado) {
-oauthUrl = https://mercadopago.com.ar{encodeURIComponent(process.env.MERCADO_PAGO_CLIENT_ID)} +
-&response_type=code&platform_id=mp +
-&state=${encodeURIComponent(firmarState(req.user.id))} +
-&redirect_uri=${encodeURIComponent(MP_REDIRECT_URI)};
+oauthUrl = 'mercadopago.com.ar' + encodeURIComponent(process.env.MERCADO_PAGO_CLIENT_ID) +
+'&response_type=code&platform_id=mp' +
+'&state=' + encodeURIComponent(firmarState(req.user.id)) +
+'&redirect_uri=' + encodeURIComponent(MP_REDIRECT_URI);
 }
 res.json({
 user_id: req.user.id,
@@ -444,7 +443,7 @@ if (!codigo) return res.status(400).json({ error: 'Ingresá el código de vincul
 if (!lat || !lng || !direccion) {
 return res.status(400).json({ error: 'Seleccioná la ubicación donde funcionará el equipo' });
 }
-if (!permitirIntento(vincular:${req.user.id})) {
+if (!permitirIntento('vincular:' + req.user.id)) {
 return res.status(429).json({ error: 'Demasiados intentos. Probá de nuevo en unos minutos.' });
 }
 const errorGenerico = { error: 'ID o código incorrecto, vencido, o el equipo ya está vinculado' };
@@ -458,10 +457,10 @@ device.codigo_expira && new Date(device.codigo_expira) > new Date() &&
 (device.codigo_intentos || 0) < MAX_INTENTOS_CODIGO;
 if (!vigente) return res.status(400).json(errorGenerico);
 if (!hashesIguales(device.codigo_vinculacion_hash, sha256(codigo))) {
-const intentos = (device.codigo_intentos || 0) + 1;
-const cambios = intentos >= MAX_INTENTOS_CODIGO
+const numIntentos = (device.codigo_intentos || 0) + 1;
+const cambios = numIntentos >= MAX_INTENTOS_CODIGO
 ? { codigo_vinculacion_hash: null, codigo_expira: null, codigo_intentos: 0 }
-: { codigo_intentos: intentos };
+: { codigo_intentos: numIntentos };
 await supabase.from('dispositivos').update(cambios).eq('device_id', deviceId).is('usuario_id', null);
 return res.status(400).json(errorGenerico);
 }
@@ -492,15 +491,15 @@ const { data: usuario } = await supabase
 .select('mp_access_token, mp_user_id')
 .eq('id', req.user.id)
 .maybeSingle();
-if (usuario?.mp_access_token && usuario?.mp_user_id) {
+if (usuario && usuario.mp_access_token && usuario.mp_user_id) {
 try {
 await configurarSucursalYCajaMP(actualizado[0], usuario.mp_user_id, usuario.mp_access_token);
-emitirLog(req.user.id, 'SERVER', Sucursal y Caja creadas en MP para ${deviceId});
+emitirLog(req.user.id, 'SERVER', 'Sucursal y Caja creadas en MP para ' + deviceId);
 } catch (e) {
-emitirLog(req.user.id, 'ERROR', Equipo vinculado, pero falló creación de Sucursal/Caja: ${e.message});
+emitirLog(req.user.id, 'ERROR', 'Equipo vinculado, pero falló creación de Sucursal/Caja: ' + e.message);
 }
 }
-emitirLog(req.user.id, 'PANEL', Equipo ${deviceId} vinculado en ${direccion});
+emitirLog(req.user.id, 'PANEL', 'Equipo ' + deviceId + ' vinculado en ' + direccion);
 res.json({ success: true });
 });
 app.post('/paneldecontrol/api/desvincular-dispositivo', requireAuth, async (req, res) => {
@@ -528,7 +527,7 @@ ubicacion_lng: null
 if (error || !actualizado || actualizado.length === 0) {
 return res.status(400).json({ error: 'No se pudo desvincular el equipo' });
 }
-emitirLog(req.user.id, 'PANEL', Equipo ${deviceId} desvinculado de tu cuenta);
+emitirLog(req.user.id, 'PANEL', 'Equipo ' + deviceId + ' desvinculado de tu cuenta');
 res.json({ success: true });
 });
 app.post('/paneldecontrol/api/configurar-parametros', requireAuth, async (req, res) => {
@@ -540,7 +539,7 @@ return res.status(400).json({ error: 'Monto y tiempo deben ser números mayores 
 }
 const { data: usuario } = await supabase
 .from('usuarios').select('mp_access_token').eq('id', req.user.id).maybeSingle();
-if (!usuario?.mp_access_token) {
+if (!usuario || !usuario.mp_access_token) {
 return res.status(403).json({ error: 'Primero vinculá tu cuenta de Mercado Pago' });
 }
 const { data: actualizado, error } = await supabase
@@ -564,7 +563,7 @@ if (!device) return res.status(401).json({ error: 'Dispositivo no autorizado', c
 if (device.usuario_id) {
 return res.status(409).json({ error: 'El equipo ya está vinculado a una cuenta', code: 'YA_VINCULADO' });
 }
-if (!permitirIntento(codigo:${deviceId}, 10, 10 * 60 * 1000)) {
+if (!permitirIntento('codigo:' + deviceId, 10, 10 * 60 * 1000)) {
 return res.status(429).json({ error: 'Demasiados pedidos de código', code: 'DEMASIADOS' });
 }
 const codigo = generarCodigo();
@@ -582,20 +581,20 @@ return res.status(500).json({ error: 'No se pudo generar el código' });
 }
 res.json({
 success: true,
-codigo,
+codigo: codigo,
 expira_en: CODIGO_VIDA_MS / 1000,
-url: ${BASE_URL}/paneldecontrol?vincular=${encodeURIComponent(deviceId)}&codigo=${encodeURIComponent(codigo)}
+url: BASE_URL + '/paneldecontrol?vincular=' + encodeURIComponent(deviceId) + '&codigo=' + encodeURIComponent(codigo)
 });
 });
 app.post('/paneldecontrol/api/estado-equipo', async (req, res) => {
 const device = await autenticarEquipo(String(req.body.deviceId || ''), req.headers['x-device-secret']);
 if (!device) return res.status(401).json({ error: 'Dispositivo no autorizado', code: 'NO_AUTORIZADO' });
-res.json({ success: true, vinculado: !!device.usuario_id });
+res.json({ success: true, vinculado: Boolean(device.usuario_id) });
 });
 // ==========================================
 // INICIALIZACIÓN
 // ==========================================
 ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'MERCADO_PAGO_CLIENT_ID', 'MERCADO_PAGO_CLIENT_SECRET', 'PUSHER_APP_ID', 'PUSHER_KEY', 'PUSHER_SECRET', 'PUSHER_CLUSTER']
-.forEach(v => { if (!process.env[v]) console.warn([CONFIG] Falta la variable de entorno ${v}); });
+.forEach(v => { if (!process.env[v]) console.warn('[CONFIG] Falta la variable de entorno ' + v); });
 const PORT = process.env.PORT || 10000;
-app.listen(PORT, '0.0.0.0', () => console.log([SERVER] Multi-tenant In-Store operativo en puerto ${PORT}));
+app.listen(PORT, '0.0.0.0', () => console.log('[SERVER] Multi-tenant In-Store operativo en puerto ' + PORT));
