@@ -6,13 +6,30 @@
   <title>Punto Eléctrico | Dashboard</title>
   <link rel="icon" href="data:,">
 
-  <script src="https://tailwindcss.com"></script>
-  <script src="https://pusher.com"></script>
-  <script src="https://jsdelivr.net"></script>
+  <!-- CSS Estático Precompilado (carga instantánea, sin depender de JS para dar estilos) -->
+  <link href="https://jsdelivr.net" rel="stylesheet">
   
   <!-- Leaflet (Mapa gratuito OpenStreetMap) -->
-  <link rel="stylesheet" href="https://unpkg.com" />
-  <script src="https://unpkg.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com" crossorigin="" />
+  <script src="https://unpkg.com" crossorigin=""></script>
+
+  <!-- Pusher y Supabase -->
+  <script src="https://pusher.com"></script>
+  <script src="https://jsdelivr.net"></script>
+
+  <!-- Estilos de respaldo y ajustes de color exactos -->
+  <style>
+    body {
+      background-color: #111827 !important;
+      color: #f3f4f6 !important;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .bg-gray-950 { background-color: #030712; }
+    .text-gray-950 { color: #030712; }
+    .bg-emerald-400 { background-color: #34d399; }
+    .text-emerald-400 { color: #34d399; }
+    .leaflet-container { z-index: 1; border-radius: 0.375rem; }
+  </style>
 </head>
 <body class="bg-gray-900 text-gray-100 font-sans min-h-screen">
 
@@ -39,13 +56,13 @@
       </div>
 
       <div class="space-y-3">
-        <input type="email" id="auth-email" placeholder="Email" autocomplete="email" class="bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm w-full focus:outline-none focus:border-yellow-500">
-        <input type="password" id="auth-password" placeholder="Contraseña (mínimo 6 caracteres)" autocomplete="current-password" class="bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm w-full focus:outline-none focus:border-yellow-500">
+        <input type="email" id="auth-email" placeholder="Email" autocomplete="email" class="bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-yellow-500">
+        <input type="password" id="auth-password" placeholder="Contraseña (mínimo 6 caracteres)" autocomplete="current-password" class="bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-yellow-500">
         <div class="grid grid-cols-2 gap-3">
-          <button id="btn-email-login" class="bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold py-2 rounded text-sm transition">Ingresar</button>
+          <button id="btn-email-login" class="bg-yellow-500 hover:bg-yellow-400 text-gray-900 font-bold py-2 rounded text-sm transition">Ingresar</button>
           <button id="btn-email-signup" class="bg-gray-700 hover:bg-gray-600 border border-gray-600 text-gray-100 font-bold py-2 rounded text-sm transition">Crear cuenta</button>
         </div>
-        <p id="auth-msg" class="text-xs text-center min-h-[1rem]"></p>
+        <p id="auth-msg" class="text-xs text-center h-4"></p>
       </div>
     </div>
   </div>
@@ -77,20 +94,20 @@
           <p class="text-xs text-gray-400 mb-3">Ingresá el ID, el código que muestra el equipo y marcá en el mapa dónde funcionará (requerido por Mercado Pago).</p>
           <div class="space-y-2.5">
             <input type="text" id="new-device-id" placeholder="ID Equipo (ej: mtml-26oc-0001)" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm w-full font-mono text-yellow-400 focus:outline-none focus:border-yellow-500">
-            <input type="text" id="new-device-code" placeholder="Código (ej: ABCD-EFGH)" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm w-full font-mono uppercase focus:outline-none focus:border-yellow-500">
+            <input type="text" id="new-device-code" placeholder="Código (ej: ABCD-EFGH)" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm w-full font-mono uppercase text-white focus:outline-none focus:border-yellow-500">
             
             <!-- Selector de Ubicación -->
             <div class="pt-1">
               <div class="flex justify-between items-center mb-1">
-                <label class="text-[11px] text-gray-300 font-semibold">Ubicación del dispenser:</label>
-                <button type="button" id="btn-geolocalizar" class="text-[11px] text-yellow-400 hover:underline">📍 Usar mi ubicación actual</button>
+                <label class="text-xs text-gray-300 font-semibold">Ubicación del dispenser:</label>
+                <button type="button" id="btn-geolocalizar" class="text-xs text-yellow-400 hover:underline">📍 Usar mi GPS</button>
               </div>
-              <div id="mapa-ubicacion" class="h-44 w-full rounded border border-gray-700 z-0"></div>
+              <div id="mapa-ubicacion" style="height: 175px; width: 100%;" class="rounded border border-gray-700"></div>
               <input type="text" id="new-device-address" placeholder="Dirección detectada (puedes editarla)" class="mt-1.5 bg-gray-900 border border-gray-700 rounded px-2.5 py-1 text-xs w-full text-gray-200 focus:outline-none focus:border-yellow-500">
-              <p id="coords-display" class="text-[10px] text-gray-500 font-mono mt-0.5">Haz clic o arrastra el marcador en el mapa</p>
+              <p id="coords-display" class="text-xs text-gray-500 font-mono mt-0.5">Haz clic o arrastra el marcador en el mapa</p>
             </div>
 
-            <button id="btn-add-device" class="w-full bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold px-3 py-2 rounded text-xs transition">+ Vincular terminal en esta ubicación</button>
+            <button id="btn-add-device" class="w-full bg-yellow-500 hover:bg-yellow-400 text-gray-900 font-bold px-3 py-2 rounded text-xs transition">+ Vincular terminal en esta ubicación</button>
           </div>
           <div id="devices-list" class="mt-3 space-y-2"></div>
         </div>
@@ -129,27 +146,21 @@
         <div id="metrics-panel" class="hidden bg-gray-800 p-4 rounded-lg border border-gray-700">
           <div class="flex justify-between items-center mb-3">
             <h3 class="text-sm font-semibold text-gray-300">Resumen de Operaciones • <span id="metrics-device-title" class="text-yellow-400 font-mono"></span></h3>
-            <button id="btn-reset-metrics" class="text-[11px] text-gray-400 hover:text-red-400 transition">Reiniciar contadores</button>
+            <button id="btn-reset-metrics" class="text-xs text-gray-400 hover:text-red-400 transition">Reiniciar contadores</button>
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div class="bg-gray-900 p-3 rounded border border-gray-700">
-              <p class="text-[11px] text-gray-400">Operaciones</p>
+              <p class="text-xs text-gray-400">Operaciones</p>
               <p id="stat-total-ops" class="text-xl font-bold text-white font-mono mt-1">0</p>
             </div>
             <div class="bg-gray-900 p-3 rounded border border-gray-700">
-              <p class="text-[11px] text-gray-400">Ingresos Netos</p>
-              <p id="stat-net-income" class="text-xl font-bold text-green-400 font-mono mt-1">$0.00</p>
-            </div>
-            <div class="bg-gray-900 p-3 rounded border border-gray-700">
-              <p class="text-[11px] text-gray-400">Aprobados</p>
-              <p id="stat-approved" class="text-xl font-bold text-emerald-400 font-mono mt-1">0</p>
-            </div>
-            <div class="bg-gray-900 p-3 rounded border border-gray-700">
-              <p class="text-[11px] text-gray-400">No Aprobados</p>
-              <p id="stat-rejected" class="text-xl font-bold text-red-400 font-mono mt-1">0</p>
-            </div>
-            <div class="bg-gray-900 p-3 rounded border border-gray-700 col-span-2 sm:col-span-1">
+              <p class="text-xs text-gray-400">Ingresos Netos</p>
+$0.00
+Aprobados
+0
+No Aprobados
+0
 Desc. Comisión MP
 0%
 Último pago
@@ -168,11 +179,9 @@ const logsContainer = document.getElementById('logs');
 let sessionJWT = null;
 let currentUserId = null;
 let pusherIniciado = false;
-// Estado de dispositivos, logs individuales y métricas
 let listaDispositivos = [];
 let selectedDeviceId = null;
-const logsPorDispositivo = {}; // { 'mtml-26oc-0001': [ {timestamp, origen, mensaje}, ... ] }
-// Mapa y coordenadas seleccionadas
+const logsPorDispositivo = {};
 let mapaLeaflet = null;
 let marcadorUbicacion = null;
 let selectedLat = -26.9961;
@@ -185,7 +194,7 @@ return String(valor == null ? '' : valor)
 function authMsg(texto, ok) {
 const el = document.getElementById('auth-msg');
 el.textContent = texto;
-el.className = 'text-xs text-center min-h-[1rem] ' + (ok ? 'text-green-400' : 'text-red-400');
+el.className = 'text-xs text-center h-4 ' + (ok ? 'text-green-400' : 'text-red-400');
 }
 function mostrarBanner(texto, tipo) {
 const b = document.getElementById('banner');
@@ -195,8 +204,9 @@ b.className = 'mb-6 p-3 rounded-lg text-sm ' +
 }
 // ---------- MAPA INTERACTIVO (LEAFLET + NOMINATIM) ----------
 function inicializarMapa() {
+if (typeof L === 'undefined') return;
 if (mapaLeaflet) {
-setTimeout(function() { mapaLeaflet.invalidateSize(); }, 200);
+setTimeout(function() { mapaLeaflet.invalidateSize(); }, 250);
 return;
 }
 mapaLeaflet = L.map('mapa-ubicacion').setView([selectedLat, selectedLng], 14);
@@ -219,6 +229,7 @@ marcadorUbicacion.setLatLng(e.latlng);
 actualizarPosicion(e.latlng.lat, e.latlng.lng);
 });
 actualizarPosicion(selectedLat, selectedLng);
+setTimeout(function() { mapaLeaflet.invalidateSize(); }, 300);
 }
 async function obtenerDireccionDesdeCoords(lat, lng) {
 const inputDir = document.getElementById('new-device-address');
@@ -246,8 +257,10 @@ return mostrarBanner('Tu navegador no soporta geolocalización.', 'error');
 navigator.geolocation.getCurrentPosition(function(pos) {
 const lat = pos.coords.latitude;
 const lng = pos.coords.longitude;
+if (mapaLeaflet && marcadorUbicacion) {
 mapaLeaflet.setView([lat, lng], 16);
 marcadorUbicacion.setLatLng([lat, lng]);
+}
 selectedLat = Number(lat.toFixed(6));
 selectedLng = Number(lng.toFixed(6));
 document.getElementById('coords-display').textContent = 'Lat: ' + selectedLat + ' | Lng: ' + selectedLng;
@@ -346,7 +359,6 @@ actualizarPanelMetricas();
 renderizarMonitorSeleccionado();
 return;
 }
-// Si no hay ninguno seleccionado o el seleccionado ya no existe, elegir el primero
 const existe = listaDispositivos.some(function(d) { return d.device_id === selectedDeviceId; });
 if (!selectedDeviceId || !existe) {
 selectedDeviceId = listaDispositivos.device_id;
@@ -356,7 +368,7 @@ listaDispositivos.forEach(function(d) {
 const activo = d.device_id === selectedDeviceId;
 const btn = document.createElement('button');
 btn.className = 'px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition flex items-center gap-2 ' +
-(activo ? 'bg-yellow-500 text-gray-950 shadow-md' : 'bg-gray-900 text-gray-300 border border-gray-600 hover:border-yellow-500');
+(activo ? 'bg-yellow-500 text-gray-900 shadow-md' : 'bg-gray-900 text-gray-300 border border-gray-600 hover:border-yellow-500');
 btn.innerHTML = '' + esc(d.device_id);
 btn.onclick = function() {
 selectedDeviceId = d.device_id;
@@ -386,7 +398,7 @@ function crearElementoLog(data) {
 const origen = String(data.origen || '');
 let colorOrigen = 'bg-blue-600';
 if (origen.indexOf('MP') !== -1) colorOrigen = 'bg-blue-500';
-if (origen.indexOf('mtml') === 0) colorOrigen = 'bg-yellow-500 text-gray-950';
+if (origen.indexOf('mtml') === 0) colorOrigen = 'bg-yellow-500 text-gray-900';
 if (origen.indexOf('SERVER') !== -1 || origen.indexOf('PANEL') !== -1) colorOrigen = 'bg-green-600';
 if (origen.indexOf('ERROR') !== -1) colorOrigen = 'bg-red-600';
 const item = document.createElement('div');
@@ -398,10 +410,8 @@ item.innerHTML =
 return item;
 }
 function registrarEventoEnMemoria(data) {
-// Determinar a qué dispositivo pertenece el evento
 let devId = data.device_id;
 if (!devId) {
-// Intentar deducirlo del texto del mensaje o del origen
 const textoCompleto = String(data.origen || '') + ' ' + String(data.mensaje || data.message || '');
 const encontrado = listaDispositivos.find(function(d) { return textoCompleto.indexOf(d.device_id) !== -1; });
 devId = encontrado ? encontrado.device_id : selectedDeviceId;
@@ -409,7 +419,6 @@ devId = encontrado ? encontrado.device_id : selectedDeviceId;
 if (!devId) return;
 if (!logsPorDispositivo[devId]) logsPorDispositivo[devId] = [];
 logsPorDispositivo[devId].unshift(data);
-// Si el evento pertenece al dispositivo que estamos viendo ahora, renderizarlo
 if (devId === selectedDeviceId) {
 if (logsContainer.innerHTML.indexOf('Esperando interacciones') !== -1) {
 logsContainer.innerHTML = '';
@@ -433,9 +442,7 @@ const datos = await res.json();
 if (!res.ok) throw new Error(datos.error || 'Error al cargar datos');
 listaDispositivos = datos.dispositivos || [];
 const tieneDispositivos = listaDispositivos.length > 0;
-// Actualizar pestañas y monitor individual
 renderizarTabsDispositivos();
-// Paso 1: lista de equipos vinculados
 const lista = document.getElementById('devices-list');
 lista.innerHTML = '';
 listaDispositivos.forEach(function(d) {
@@ -450,7 +457,6 @@ fila.innerHTML =
 fila.querySelector('.btn-desvincular').addEventListener('click', function() { desvincularDispositivo(d.device_id); });
 lista.appendChild(fila);
 });
-// Paso 2: Mercado Pago
 const mpContainer = document.getElementById('mp-status-container');
 if (!tieneDispositivos) {
 mpContainer.innerHTML = 'Primero vinculá al menos una terminal (paso 1).';
@@ -459,7 +465,6 @@ mpContainer.innerHTML = '✓ CUENTA VINCULADA';
 } else {
 mpContainer.innerHTML = 'Vincular Mercado Pago';
 }
-// Paso 3: parámetros
 const devContainer = document.getElementById('devices-container');
 if (!tieneDispositivos || !datos.mp_vinculado) {
 devContainer.innerHTML = '' +
@@ -599,9 +604,7 @@ headersProvider: function() { return { 'Authorization': 'Bearer ' + sessionJWT }
 }
 });
 const channel = pusher.subscribe('private-user-' + currentUserId);
-// 1. Logs en tiempo real separados por equipo
 channel.bind('nuevo-evento', registrarEventoEnMemoria);
-// 2. Actualización de contadores y comisiones de Mercado Pago
 channel.bind('metrica-pago', function(data) {
 if (!data || !data.device_id) return;
 const m = obtenerMetricas(data.device_id);
