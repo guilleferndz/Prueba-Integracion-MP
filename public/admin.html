@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Administración | Punto Eléctrico</title>
+  <link rel="icon" href="data:,">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body class="bg-gray-900 text-gray-100 font-sans min-h-screen">
+  <div class="container mx-auto p-6 max-w-6xl">
+
+    <header class="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-700 pb-4 mb-6 gap-3">
+      <div>
+        <h1 class="text-2xl font-bold text-yellow-400">⚡ Administración <span class="text-sm font-normal text-gray-400">| Comisiones por equipo</span></h1>
+        <p id="admin-email" class="text-xs text-gray-400 font-mono mt-1"></p>
+      </div>
+      <a href="/paneldecontrol" class="text-xs px-3 py-1 bg-gray-800 hover:bg-gray-700 border border-gray-600 rounded-full text-gray-300 transition">← Panel de control</a>
+    </header>
+
+    <div id="mensaje" class="hidden mb-4 p-3 rounded-lg text-sm"></div>
+
+    <div id="contenido" class="hidden">
+      <div class="bg-gray-800 border border-gray-700 rounded-lg p-4 mb-4 text-xs text-gray-400">
+        La comisión es un porcentaje del monto de cada pago. Mercado Pago la descuenta al dueño del equipo y la acredita en la cuenta de tu aplicación.
+        Se aplica a los QR que se generen desde que guardás el cambio (el equipo pide un QR nuevo automáticamente).
+      </div>
+
+      <div class="bg-gray-800 border border-gray-700 rounded-lg overflow-x-auto">
+        <table class="w-full text-sm">
+          <thead class="text-[11px] uppercase text-gray-400 border-b border-gray-700">
+            <tr>
+              <th class="text-left p-3">Equipo</th>
+              <th class="text-left p-3">Dueño</th>
+              <th class="text-left p-3">Ubicación</th>
+              <th class="text-right p-3">Monto</th>
+              <th class="text-right p-3">Tiempo</th>
+              <th class="text-center p-3">Mercado Pago</th>
+              <th class="text-center p-3">Comisión %</th>
+              <th class="p-3"></th>
+            </tr>
+          </thead>
+          <tbody id="tabla-equipos"></tbody>
+        </table>
+      </div>
+      <p id="resumen" class="text-xs text-gray-500 mt-3"></p>
+    </div>
+  </div>
+
+  <script>
+const SUPABASE_URL = 'https://jgcjouqxopayronpayvs.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_lDbFZ8TE2dcWawH3MeK9Mw_kSD8IeaU';
+const _supabase = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+let jwt = null;
+
+function esc(t) {
+  return String(t == null ? '' : t)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function mostrarMensaje(texto, tipo) {
+  const el = document.getElementById('mensaje');
+  el.className = 'mb-4 p-3 rounded-lg text-sm ' + (tipo === 'ok'
+    ? 'bg-green-900/50 border border-green-700 text-green-300'
+    : 'bg-red-900/50 border border-red-700 text-red-300');
+  el.textContent = texto;
+  if (tipo === 'ok') setTimeout(function() { el.className = 'hidden'; }, 3000);
+}
+
+async function api(ruta, opciones) {
+  const res = await fetch(ruta, Object.assign({}, opciones, {
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + jwt }
+  }));
+  const data = await res.json().catch(function() { return {}; });
+  if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
+  return data;
+}
+
+function dibujarTabla(lista) {
+  const tbody = document.getElementById('tabla-equipos');
+  tbody.innerHTML = '';
+  lista.forEach(function(d) {
+    const tr = document.createElement('tr');
+    tr.className = 'border-b border-gray-700/60';
+    tr.setAttribute('data-device', d.device_id);
+    tr.innerHTML =
+      '<td class="p-3 font-mono text-yellow-400 text-xs">' + esc(d.device_id) + '</td>' +
+      '<td class="p-3 text-xs ' + (d.email ? 'text-gray-200' : 'text-gray-500 italic') + '">' + esc(d.email || 'Sin vincular') + '</td>' +
+      '<td class="p-3 text-xs text-gray-400 max-w-[220px] truncate">' + esc(d.ubicacion_direccion || '—') + '</td>' +
+      '<td class="p-3 text-right font-mono text-xs">' + (d.monto != null ? '$' + esc(d.monto) : '—') + '</td>' +
+      '<td class="p-3 text-right font-mono text-xs">' + (d.tiempo != null ? esc(d.tiempo) + ' s' : '—') + '</td>' +
+      '<td class="p-3 text-center text-xs">' + (d.mp_vinculado ? '<span class="text-green-400">✓ Vinculado</span>' : '<span class="text-gray-500">—</span>') + '</td>' +
+      '<td class="p-3 text-center"><input type="number" min="0" max="99.99" step="0.01" class="input-comision bg-gray-900 border border-gray-600 rounded px-2 py-1 w-24 text-right text-xs font-mono text-white focus:outline-none focus:border-yellow-500" value="' + esc(d.comision_servicio != null ? d.comision_servicio : 0) + '"></td>' +
+      '<td class="p-3 text-right"><button class="btn-guardar px-3 py-1 bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold rounded text-xs transition">Guardar</button></td>';
+    tbody.appendChild(tr);
+  });
+  const conCom = lista.filter(function(d) { return Number(d.comision_servicio) > 0; }).length;
+  document.getElementById('resumen').textContent = lista.length + ' equipo(s) · ' + conCom + ' con comisión configurada';
+}
+
+document.getElementById('tabla-equipos').addEventListener('click', async function(e) {
+  const btn = e.target.closest('.btn-guardar');
+  if (!btn) return;
+  const fila = btn.closest('tr');
+  const deviceId = fila.getAttribute('data-device');
+  const valor = fila.querySelector('.input-comision').value;
+  btn.disabled = true;
+  btn.textContent = '...';
+  try {
+    await api('/admin/api/comision', {
+      method: 'POST',
+      body: JSON.stringify({ deviceId: deviceId, comision: valor })
+    });
+    mostrarMensaje('Comisión de ' + deviceId + ' guardada: ' + valor + '%', 'ok');
+  } catch (err) {
+    mostrarMensaje(err.message, 'error');
+  }
+  btn.disabled = false;
+  btn.textContent = 'Guardar';
+});
+
+async function iniciar() {
+  const { data } = await _supabase.auth.getSession();
+  if (!data.session) {
+    mostrarMensaje('No hay sesión iniciada. Ingresá primero en /paneldecontrol con tu cuenta de administrador y volvé a esta página.', 'error');
+    return;
+  }
+  jwt = data.session.access_token;
+  document.getElementById('admin-email').textContent = data.session.user.email;
+  try {
+    const r = await api('/admin/api/dispositivos');
+    document.getElementById('contenido').classList.remove('hidden');
+    dibujarTabla(r.dispositivos || []);
+  } catch (err) {
+    mostrarMensaje(err.message, 'error');
+  }
+}
+iniciar();
+  </script>
+</body>
+</html>
