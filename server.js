@@ -529,6 +529,7 @@ const calle = limpiar(req.body.calle);
 const numero = limpiar(req.body.numero) || 'S/N';
 const ciudad = limpiar(req.body.ciudad);
 const provincia = limpiar(req.body.provincia);
+const alternativas = (Array.isArray(req.body.ciudades_alternativas) ? req.body.ciudades_alternativas : []).map(limpiar).filter(Boolean).slice(0, 6);
 if (!/^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/.test(deviceId)) {
 return res.status(400).json({ error: 'Formato de ID inválido. Debe ser xxxx-xxxx-xxxx' });
 }
@@ -583,11 +584,29 @@ const { data: usuario } = await supabase
 .eq('id', req.user.id)
 .maybeSingle();
 if (usuario && usuario.mp_access_token && usuario.mp_user_id) {
+// Probar la ciudad elegida y, si Mercado Pago la rechaza, las alternativas de OpenStreetMap
+const candidatas = [ciudad].concat(alternativas).filter(function(v, i, arr) { return arr.indexOf(v) === i; });
+let creada = false;
+let ultimoError = '';
+for (const cand of candidatas) {
+const dirCand = calle + ' ' + numero + ', ' + cand + ', ' + provincia;
 try {
-await configurarSucursalYCajaMP(actualizado[0], usuario.mp_user_id, usuario.mp_access_token);
-emitirLog(req.user.id, 'SERVER', 'Sucursal y Caja creadas en MP para ' + deviceId);
+await configurarSucursalYCajaMP(Object.assign({}, actualizado[0], { ubicacion_direccion: dirCand }), usuario.mp_user_id, usuario.mp_access_token);
+if (cand !== ciudad) {
+await supabase.from('dispositivos').update({ ubicacion_direccion: dirCand }).eq('device_id', deviceId);
+emitirLog(req.user.id, 'SERVER', 'Mercado Pago aceptó la ciudad "' + cand + '" (se rechazó "' + ciudad + '")');
+}
+creada = true;
+break;
 } catch (e) {
-emitirLog(req.user.id, 'ERROR', 'Equipo vinculado, pero falló creación de Sucursal/Caja: ' + e.message);
+ultimoError = e.message;
+if (!/city_name/i.test(e.message)) break;
+}
+}
+if (creada) {
+emitirLog(req.user.id, 'SERVER', 'Sucursal y Caja creadas en MP para ' + deviceId);
+} else {
+emitirLog(req.user.id, 'ERROR', 'Equipo vinculado, pero falló creación de Sucursal/Caja: ' + ultimoError);
 }
 }
 emitirLog(req.user.id, 'PANEL', 'Equipo ' + deviceId + ' vinculado en ' + direccion);
