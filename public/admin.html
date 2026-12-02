@@ -109,11 +109,12 @@ document.getElementById('tabla-equipos').addEventListener('click', async functio
   btn.disabled = true;
   btn.textContent = '...';
   try {
-    await api('/admin/api/comision', {
+    const r = await api('/admin/api/comision', {
       method: 'POST',
       body: JSON.stringify({ deviceId: deviceId, comision: valor })
     });
-    mostrarMensaje('Comisión de ' + deviceId + ' guardada: ' + valor + '%', 'ok');
+    fila.querySelector('.input-comision').value = r.guardado;
+    mostrarMensaje('Comisión de ' + deviceId + ' guardada en la base: ' + r.guardado + '%', 'ok');
   } catch (err) {
     mostrarMensaje(err.message, 'error');
   }
