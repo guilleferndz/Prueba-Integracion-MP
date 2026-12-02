@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Punto Eléctrico | Dashboard</title>
   <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://js.pusher.com/8.2.0/pusher.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body class="bg-gray-900 text-gray-100 font-sans min-h-screen">
 
@@ -77,7 +79,12 @@
             </div>
             <div id="mapa-ubicacion" class="w-full h-48 rounded border border-gray-700 z-0"></div>
             <p id="coords-display" class="text-[10px] text-gray-500 font-mono"></p>
-            <input type="text" id="new-device-address" placeholder="Marcá el mapa, o escribí la dirección y presioná Enter" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-xs w-full focus:outline-none focus:border-yellow-500">
+            <input type="text" id="new-device-address" placeholder="Calle y número (se completa al marcar el mapa)" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-xs w-full focus:outline-none focus:border-yellow-500">
+            <div class="grid grid-cols-2 gap-2">
+              <input type="text" id="new-device-city" placeholder="Ciudad" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-xs w-full focus:outline-none focus:border-yellow-500">
+              <input type="text" id="new-device-state" placeholder="Provincia" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-xs w-full focus:outline-none focus:border-yellow-500">
+            </div>
+            <p class="text-[10px] text-gray-500">Mercado Pago valida la ciudad: si falla, corregila a mano (ej. la localidad principal más cercana).</p>
 
             <button id="btn-add-device" class="w-full bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold px-3 py-1.5 rounded text-xs transition">+ Vincular terminal</button>
           </div>
@@ -169,11 +176,9 @@ let pusherIniciado = false;
 let listaDispositivos = [];
 let selectedDeviceId = null;
 const logsPorDispositivo = {};
-let mapaGoogle = null;
+let mapaLeaflet = null;
 let marcadorUbicacion = null;
-let geocoderGoogle = null;
-let mapaIniciando = false;
-let direccionSeleccionada = null;
+let ciudadesAlternativas = [];
 let selectedLat = -26.9961;
 let selectedLng = -54.4822;
 function esc(valor) {
@@ -192,135 +197,77 @@ b.textContent = texto;
 b.className = 'mb-6 p-3 rounded-lg text-sm ' +
 (tipo === 'ok' ? 'bg-green-900 text-green-200 border border-green-700' : 'bg-red-900 text-red-200 border border-red-700');
 }
-// ---------- MAPA INTERACTIVO (GOOGLE MAPS) ----------
-// Pegá acá tu API key de Google Maps (restringida por dominio, ver instrucciones).
-const GOOGLE_MAPS_API_KEY = 'AIzaSyAwPSoXA4HBZqaZhNIVhU8GzqQT643y9WQ';
-let googleMapsPromise = null;
-window.gm_authFailure = function() {
-mostrarBanner('Google Maps rechazó la API key. Revisá que esté habilitada Maps JavaScript API + Geocoding API y que el dominio esté permitido.', 'error');
-};
-function cargarGoogleMaps() {
-if (window.google && window.google.maps) return Promise.resolve();
-if (googleMapsPromise) return googleMapsPromise;
-googleMapsPromise = new Promise(function(resolve, reject) {
-window.__gmapsListo = resolve;
-const sc = document.createElement('script');
-sc.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(GOOGLE_MAPS_API_KEY) + '&language=es&region=AR&callback=__gmapsListo';
-sc.async = true;
-sc.onerror = function() { googleMapsPromise = null; reject(new Error('No se pudo cargar Google Maps.')); };
-document.head.appendChild(sc);
-});
-return googleMapsPromise;
+// ---------- MAPA INTERACTIVO (LEAFLET + NOMINATIM) ----------
+function inicializarMapa() {
+if (typeof L === 'undefined') return;
+if (mapaLeaflet) {
+setTimeout(function() { mapaLeaflet.invalidateSize(); }, 250);
+return;
 }
-function extraerDireccionGoogle(results) {
-const comp = {};
-results.forEach(function(r) {
-r.address_components.forEach(function(c) {
-c.types.forEach(function(t) { if (!comp[t]) comp[t] = c.long_name; });
-});
-});
-const ciudad = (comp.locality || comp.administrative_area_level_2 || comp.sublocality || '').replace(/^Departamento\s+/i, '');
-return {
-calle: comp.route || '',
-numero: comp.street_number || '',
-ciudad: ciudad,
-provincia: comp.administrative_area_level_1 || ''
-};
-}
-function aplicarDireccion(d) {
-direccionSeleccionada = d;
-const calleNum = (d.calle + ' ' + d.numero).trim();
-document.getElementById('new-device-address').value = [calleNum, d.ciudad, d.provincia].filter(Boolean).join(', ');
-}
-function geocodificarInversa(lat, lng) {
-const inputDir = document.getElementById('new-device-address');
-inputDir.value = 'Buscando dirección...';
-direccionSeleccionada = null;
-geocoderGoogle.geocode({ location: { lat: lat, lng: lng } }, function(results, status) {
-if (status === 'OK' && results && results.length) {
-aplicarDireccion(extraerDireccionGoogle(results));
-} else {
-inputDir.value = '';
-mostrarBanner('No se pudo obtener la dirección de ese punto (' + status + '). Probá otro punto o escribí la dirección.', 'error');
-}
-});
-}
+mapaLeaflet = L.map('mapa-ubicacion').setView([selectedLat, selectedLng], 14);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+attribution: '© OpenStreetMap'
+}).addTo(mapaLeaflet);
+marcadorUbicacion = L.marker([selectedLat, selectedLng], { draggable: true }).addTo(mapaLeaflet);
 function actualizarPosicion(lat, lng) {
 selectedLat = Number(lat.toFixed(6));
 selectedLng = Number(lng.toFixed(6));
 document.getElementById('coords-display').textContent = 'Lat: ' + selectedLat + ' | Lng: ' + selectedLng;
-geocodificarInversa(selectedLat, selectedLng);
+obtenerDireccionDesdeCoords(selectedLat, selectedLng);
 }
-function moverMarcador(lat, lng, zoom) {
-const pos = { lat: lat, lng: lng };
-marcadorUbicacion.setPosition(pos);
-mapaGoogle.setCenter(pos);
-if (zoom) mapaGoogle.setZoom(zoom);
+marcadorUbicacion.on('dragend', function(e) {
+const pos = e.target.getLatLng();
+actualizarPosicion(pos.lat, pos.lng);
+});
+mapaLeaflet.on('click', function(e) {
+marcadorUbicacion.setLatLng(e.latlng);
+actualizarPosicion(e.latlng.lat, e.latlng.lng);
+});
+actualizarPosicion(selectedLat, selectedLng);
+setTimeout(function() { mapaLeaflet.invalidateSize(); }, 300);
 }
-async function inicializarMapa() {
-if (mapaGoogle) { google.maps.event.trigger(mapaGoogle, 'resize'); return; }
-if (mapaIniciando) return;
-if (GOOGLE_MAPS_API_KEY.indexOf('PEGAR') === 0) {
-return mostrarBanner('Falta configurar la API key de Google Maps en index.html (GOOGLE_MAPS_API_KEY).', 'error');
-}
-mapaIniciando = true;
+async function obtenerDireccionDesdeCoords(lat, lng) {
+const inputDir = document.getElementById('new-device-address');
+const inputCity = document.getElementById('new-device-city');
+const inputState = document.getElementById('new-device-state');
+inputDir.value = 'Buscando dirección...';
+ciudadesAlternativas = [];
 try {
-await cargarGoogleMaps();
+const res = await fetch('https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&zoom=18&accept-language=es&lat=' + lat + '&lon=' + lng);
+const data = await res.json();
+const a = (data && data.address) || {};
+const limpiar = function(v) { return String(v || '').replace(/^(Departamento|Municipio|Partido)\s+(de\s+)?/i, '').trim(); };
+const candidatas = [a.city, a.town, a.village, a.municipality, a.hamlet, a.county, a.city_district, a.suburb]
+.map(limpiar).filter(Boolean);
+const unicas = candidatas.filter(function(v, idx) { return candidatas.indexOf(v) === idx; });
+inputDir.value = ((a.road || a.pedestrian || '') + ' ' + (a.house_number || '')).trim();
+inputCity.value = unicas[0] || '';
+ciudadesAlternativas = unicas.slice(1);
+inputState.value = String(a.state || '').replace(/^provincia de\s+/i, '').trim();
 } catch (e) {
-mapaIniciando = false;
-return mostrarBanner(e.message, 'error');
+inputDir.value = '';
+mostrarBanner('No se pudo obtener la dirección automáticamente. Completala a mano.', 'error');
 }
-geocoderGoogle = new google.maps.Geocoder();
-mapaGoogle = new google.maps.Map(document.getElementById('mapa-ubicacion'), {
-center: { lat: selectedLat, lng: selectedLng },
-zoom: 15,
-mapTypeControl: false,
-streetViewControl: false,
-fullscreenControl: false
-});
-marcadorUbicacion = new google.maps.Marker({
-position: { lat: selectedLat, lng: selectedLng },
-map: mapaGoogle,
-draggable: true
-});
-marcadorUbicacion.addListener('dragend', function(e) {
-actualizarPosicion(e.latLng.lat(), e.latLng.lng());
-});
-mapaGoogle.addListener('click', function(e) {
-marcadorUbicacion.setPosition(e.latLng);
-actualizarPosicion(e.latLng.lat(), e.latLng.lng());
-});
-document.getElementById('new-device-address').addEventListener('keydown', function(ev) {
-if (ev.key !== 'Enter') return;
-ev.preventDefault();
-const texto = ev.target.value.trim();
-if (!texto) return;
-geocoderGoogle.geocode({ address: texto, componentRestrictions: { country: 'AR' } }, function(results, status) {
-if (status !== 'OK' || !results || !results.length) {
-return mostrarBanner('No se encontró esa dirección (' + status + '). Probá con calle, número y ciudad.', 'error');
 }
-const loc = results[0].geometry.location;
-selectedLat = Number(loc.lat().toFixed(6));
-selectedLng = Number(loc.lng().toFixed(6));
-moverMarcador(selectedLat, selectedLng, 17);
-document.getElementById('coords-display').textContent = 'Lat: ' + selectedLat + ' | Lng: ' + selectedLng;
-aplicarDireccion(extraerDireccionGoogle(results));
-});
-});
 document.getElementById('btn-geolocalizar').onclick = function() {
 if (!navigator.geolocation) {
 return mostrarBanner('Tu navegador no soporta geolocalización.', 'error');
 }
 navigator.geolocation.getCurrentPosition(function(pos) {
-moverMarcador(pos.coords.latitude, pos.coords.longitude, 17);
-actualizarPosicion(pos.coords.latitude, pos.coords.longitude);
+const lat = pos.coords.latitude;
+const lng = pos.coords.longitude;
+if (mapaLeaflet && marcadorUbicacion) {
+mapaLeaflet.setView([lat, lng], 16);
+marcadorUbicacion.setLatLng([lat, lng]);
+}
+selectedLat = Number(lat.toFixed(6));
+selectedLng = Number(lng.toFixed(6));
+document.getElementById('coords-display').textContent = 'Lat: ' + selectedLat + ' | Lng: ' + selectedLng;
+obtenerDireccionDesdeCoords(selectedLat, selectedLng);
 }, function() {
 mostrarBanner('No se pudo obtener tu ubicación GPS. Marcá el punto manualmente en el mapa.', 'error');
 });
 };
-mapaIniciando = false;
-actualizarPosicion(selectedLat, selectedLng);
-}
 // ---------- MÉTRICAS POR DISPOSITIVO (LOCALSTORAGE) ----------
 function obtenerMetricas(deviceId) {
 try {
@@ -560,21 +507,25 @@ const codeInput = document.getElementById('new-device-code');
 const addrInput = document.getElementById('new-device-address');
 const deviceId = idInput.value.trim();
 const codigo = codeInput.value.trim();
+const calleNum = addrInput.value.trim();
+const ciudad = document.getElementById('new-device-city').value.trim();
+const provincia = document.getElementById('new-device-state').value.trim();
+const mNum = calleNum.match(/^(.*?)\s+(\d+[A-Za-z]?)$/);
+const calle = mNum ? mNum[1] : calleNum;
+const numero = mNum ? mNum[2] : 'S/N';
 if (!deviceId || !codigo) return mostrarBanner('Completá el ID y el código de vinculación.', 'error');
-const d = direccionSeleccionada;
-if (!d || !selectedLat || !selectedLng) return mostrarBanner('Seleccioná la ubicación del dispenser en el mapa.', 'error');
-if (!d.ciudad || !d.provincia) return mostrarBanner('No se detectó la ciudad o provincia de ese punto. Probá otro punto o escribí la dirección y presioná Enter.', 'error');
-if (!d.calle) return mostrarBanner('No se detectó la calle en ese punto. Mové el marcador sobre una calle o escribí la dirección y presioná Enter.', 'error');
+if (!calle || !ciudad || !provincia || !selectedLat || !selectedLng) return mostrarBanner('Marcá el mapa y completá calle, ciudad y provincia.', 'error');
 const res = await fetch('/paneldecontrol/api/vincular-dispositivo', {
 method: 'POST',
 headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
 body: JSON.stringify({
 deviceId: deviceId,
 codigo: codigo,
-calle: d.calle,
-numero: d.numero,
-ciudad: d.ciudad,
-provincia: d.provincia,
+calle: calle,
+numero: numero,
+ciudad: ciudad,
+provincia: provincia,
+ciudades_alternativas: ciudadesAlternativas,
 lat: selectedLat,
 lng: selectedLng
 })
