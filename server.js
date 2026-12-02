@@ -706,6 +706,13 @@ const { data: actualizado, error } = await supabase
 if (error || !actualizado || actualizado.length === 0) {
 return res.status(400).json({ error: 'No se pudo actualizar el equipo' });
 }
+// Avisar al equipo para que pida un QR nuevo con el monto actualizado
+try {
+await pusher.trigger('device-' + actualizado[0].device_id, 'config-actualizada', { monto: montoNum, tiempo: tiempoNum });
+} catch (e) {
+console.error('Error avisando al equipo:', e.message);
+}
+emitirLog(req.user.id, 'PANEL', 'Parámetros actualizados: $' + montoNum + ' / ' + tiempoNum + ' s. Se pidió QR nuevo al equipo.', actualizado[0].device_id);
 res.json({ success: true });
 });
 // ==========================================
