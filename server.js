@@ -320,39 +320,47 @@ app.post('/paneldecontrol/api/crear-qr', async (req, res) => {
 
     emitirLog(device.usuario_id, deviceId, 'Solicitó QR In-Store. Monto: $' + device.monto);
 
-    const mpResponse = await fetch(MP_API + '/v1/orders', {
-      method: 'POST',
-      headers: {
-        'Authorization': 'Bearer ' + tokenCliente,
-        'Content-Type': 'application/json',
-        'X-Idempotency-Key': crypto.randomUUID()
-      },
-      body: JSON.stringify({
+    const montoStr = Number(device.monto).toFixed(2);
+    const pctServicio = Number(device.comision_servicio || 0);
+    const feeNum = pctServicio > 0 ? Math.round(Number(device.monto) * pctServicio) / 100 : 0;
+    const usarFee = feeNum > 0 && feeNum < Number(device.monto);
+
+    const crearOrden = async function(conFee) {
+      const bodyOrden = {
         type: 'qr',
-        total_amount: String(Number(device.monto).toFixed(2)),
+        total_amount: montoStr,
         description: 'Vending Dispenser ' + deviceId,
         external_reference: deviceId,
-        config: {
-          qr: {
-            external_pos_id: device.external_pos_id,
-            mode: 'dynamic'
-          }
-        },
-        transactions: {
-          payments: [
-            { amount: String(Number(device.monto).toFixed(2)) }
-          ]
-        },
+        config: { qr: { external_pos_id: device.external_pos_id, mode: 'dynamic' } },
+        transactions: { payments: [{ amount: montoStr }] },
         items: [{
-title: 'Vending Dispenser ' + deviceId,
-unit_price: String(Number(device.monto).toFixed(2)),
-quantity: 1,
-unit_measure: 'unit'
-}]
-})
-});
-const mpData = await mpResponse.json();
-if (!mpResponse.ok) throw new Error(mpData.message || 'Error al crear orden QR en MP');
+          title: 'Vending Dispenser ' + deviceId,
+          unit_price: montoStr,
+          quantity: 1,
+          unit_measure: 'unit'
+        }]
+      };
+      if (conFee) bodyOrden.marketplace_fee = feeNum.toFixed(2);
+      const r = await fetch(MP_API + '/v1/orders', {
+        method: 'POST',
+        headers: {
+          'Authorization': 'Bearer ' + tokenCliente,
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': crypto.randomUUID()
+        },
+        body: JSON.stringify(bodyOrden)
+      });
+      return { r: r, data: await r.json() };
+    };
+
+    let resultado = await crearOrden(usarFee);
+    if (!resultado.r.ok && usarFee && /marketplace|sponsor/i.test(JSON.stringify(resultado.data))) {
+      console.error('[MP] marketplace_fee rechazado; se crea la orden SIN comisión:', JSON.stringify(resultado.data));
+      resultado = await crearOrden(false);
+    }
+    const mpResponse = resultado.r;
+    const mpData = resultado.data;
+    if (!mpResponse.ok) throw new Error(mpData.message || 'Error al crear orden QR en MP');
 res.json({ success: true, qr_data: mpData.type_response.qr_data });
 } catch (error) {
 console.error(error);
@@ -437,7 +445,8 @@ app.post('/api/webhook', async (req, res) => {
     let montoNeto = montoBruto;
     let porcentajeComision = 0;
 
-    // Si la orden tiene un ID de pago asociado, consultamos el detalle de comisiones de MP
+    // Comisión del servicio (marketplace_fee): la que cobra quien mantiene el sistema
+    let comisionServicioMonto = Number(orderInfo.marketplace_fee || 0);
     if (primerPago.id) {
       const payRes = await fetch(MP_API + '/v1/payments/' + encodeURIComponent(primerPago.id), {
         headers: { 'Authorization': 'Bearer ' + usuario.mp_access_token }
@@ -446,17 +455,40 @@ app.post('/api/webhook', async (req, res) => {
         const payDetail = await payRes.json();
         if (payDetail.transaction_details && payDetail.transaction_details.net_received_amount != null) {
           montoNeto = Number(payDetail.transaction_details.net_received_amount);
-          if (montoBruto > 0) {
-            porcentajeComision = Number((((montoBruto - montoNeto) / montoBruto) * 100).toFixed(2));
-          }
+        }
+        if (!comisionServicioMonto && Array.isArray(payDetail.fee_details)) {
+          comisionServicioMonto = payDetail.fee_details
+            .filter(function(f) { return /application|marketplace/i.test(f.type || ''); })
+            .reduce(function(s, f) { return s + Number(f.amount || 0); }, 0);
         }
       }
     }
+    if (montoBruto > 0 && comisionServicioMonto > 0) {
+      porcentajeComision = Number(((comisionServicioMonto / montoBruto) * 100).toFixed(2));
+    }
 
-    const aprobado = orderInfo.status === 'processed';
+    // Solo cuenta como pago si la notificación es "order.processed" (no created/expired/etc.)
+    const notifProcesada = !action || action === 'order.processed';
+    const aprobado = orderInfo.status === 'processed' && notifProcesada;
     const rechazado = orderInfo.status === 'failed' || orderInfo.status === 'canceled';
+    const detalle = orderInfo.status_detail || '-';
 
     if (aprobado || rechazado) {
+      // Evitar procesar dos veces la misma orden (también tras reinicios del servidor)
+      const { error: insErr } = await supabase.from('pagos_procesados').insert({
+        order_id: String(orderId),
+        device_id: deviceId,
+        estado: orderInfo.status,
+        monto_bruto: montoBruto,
+        monto_neto: montoNeto,
+        comision_servicio: comisionServicioMonto
+      });
+      if (insErr && insErr.code === '23505') {
+        console.log('[WEBHOOK] orden ' + orderId + ' ya procesada, se ignora');
+        pagosProcesados.add(String(orderId));
+        return;
+      }
+      if (insErr) console.error('[WEBHOOK] no se pudo registrar en pagos_procesados:', insErr.message);
       pagosProcesados.add(String(orderId));
 
       // Enviar métricas financieras en tiempo real al panel del usuario
@@ -473,23 +505,92 @@ app.post('/api/webhook', async (req, res) => {
     emitirLog(
       device.usuario_id,
       'MP_WEBHOOK',
-      'Orden ' + orderId + ' - Estado: ' + orderInfo.status + (aprobado ? (' | Bruto: $' + montoBruto + ' | Neto: $' + montoNeto + ' (-' + porcentajeComision + '%)') : ''),
+      'Orden ' + orderId + ' - Estado: ' + orderInfo.status + ' (' + detalle + ') [' + (action || 'sin acción') + ']' + (aprobado ? (' | Bruto: $' + montoBruto + ' | Neto: $' + montoNeto + ' | Comisión servicio: ' + porcentajeComision + '%') : ''),
       deviceId
     );
 
     if (aprobado) {
-      const tiempoActivacion = device.tiempo || 5;
-      await pusher.trigger('device-' + deviceId, 'pago-aprobado', {
-        status: 'approved',
-        amount: montoBruto,
-        tiempo: tiempoActivacion
-      });
-      emitirLog(device.usuario_id, 'SERVER', 'Activación de ' + tiempoActivacion + 's enviada a ' + deviceId, deviceId);
+      // No activar la salida por pagos viejos (p. ej. notificaciones reenviadas por Mercado Pago)
+      const fechaOrden = Date.parse(orderInfo.last_updated_date || orderInfo.created_date || '');
+      const edadMin = Number.isFinite(fechaOrden) ? (Date.now() - fechaOrden) / 60000 : 0;
+      if (edadMin > 10) {
+        emitirLog(device.usuario_id, 'SERVER', 'Pago aprobado de hace ' + Math.round(edadMin) + ' min (orden ' + orderInfo.id + '): contabilizado, pero NO se activa la salida.', deviceId);
+      } else {
+        const tiempoActivacion = device.tiempo || 5;
+        await pusher.trigger('device-' + deviceId, 'pago-aprobado', {
+          status: 'approved',
+          amount: montoBruto,
+          tiempo: tiempoActivacion
+        });
+        emitirLog(device.usuario_id, 'SERVER', 'Activación de ' + tiempoActivacion + 's enviada a ' + deviceId, deviceId);
+      }
     }
   } catch (error) {
     console.error('Error procesando Webhook:', error);
   }
 });
+// ==========================================
+// ADMINISTRADOR: ver equipos y fijar la comisión del servicio
+// ==========================================
+const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '').split(',')
+  .map(function(s) { return s.trim().toLowerCase(); }).filter(Boolean);
+
+function requireAdmin(req, res, next) {
+  const email = String((req.user && req.user.email) || '').toLowerCase();
+  if (!email || !req.user.email_confirmed_at || ADMIN_EMAILS.indexOf(email) === -1) {
+    return res.status(403).json({ error: 'Esta cuenta no es de administrador' });
+  }
+  next();
+}
+
+app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
+
+app.get('/admin/api/dispositivos', requireAuth, requireAdmin, async (req, res) => {
+  const { data: devs, error } = await supabase
+    .from('dispositivos')
+    .select('device_id, usuario_id, monto, tiempo, ubicacion_direccion, vinculado_en, mp_pos_id, comision_servicio')
+    .order('device_id');
+  if (error) {
+    return res.status(500).json({ error: error.message + ' (¿agregaste la columna comision_servicio en Supabase?)' });
+  }
+  const ids = Array.from(new Set((devs || []).map(function(d) { return d.usuario_id; }).filter(Boolean)));
+  let emails = {};
+  if (ids.length) {
+    const { data: us } = await supabase.from('usuarios').select('id, email, mp_user_id').in('id', ids);
+    (us || []).forEach(function(u) { emails[u.id] = u; });
+  }
+  res.json({
+    dispositivos: (devs || []).map(function(d) {
+      const u = emails[d.usuario_id] || {};
+      return Object.assign({}, d, { email: u.email || null, mp_vinculado: Boolean(u.mp_user_id) });
+    })
+  });
+});
+
+app.post('/admin/api/comision', requireAuth, requireAdmin, async (req, res) => {
+  const deviceId = String(req.body.deviceId || '');
+  const comision = Number(req.body.comision);
+  if (!deviceId || !Number.isFinite(comision) || comision < 0 || comision >= 100) {
+    return res.status(400).json({ error: 'La comisión debe ser un número entre 0 y 99,99' });
+  }
+  const { data, error } = await supabase
+    .from('dispositivos')
+    .update({ comision_servicio: Number(comision.toFixed(2)) })
+    .eq('device_id', deviceId)
+    .select('device_id');
+  if (error || !data || data.length === 0) {
+    return res.status(400).json({ error: 'No se pudo actualizar el equipo' });
+  }
+  console.log('[ADMIN] ' + req.user.email + ' fijó comisión ' + comision + '% en ' + deviceId);
+  try {
+    // El equipo pide un QR nuevo para que la comisión rija desde ya
+    await pusher.trigger('device-' + deviceId, 'config-actualizada', { comision: comision });
+  } catch (e) {
+    console.error('Error avisando al equipo:', e.message);
+  }
+  res.json({ success: true });
+});
+
 // ==========================================
 // OAUTH MERCADO PAGO: CALLBACK + CREACIÓN AUTOMÁTICA DE SUCURSAL Y CAJA
 // ==========================================
