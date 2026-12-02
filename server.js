@@ -142,6 +142,34 @@ async function autenticarEquipo(deviceId, secreto) {
 // ==========================================
 // FUNCIÓN: CREAR SUCURSAL (STORE) Y CAJA (POS) EN MERCADO PAGO
 // ==========================================
+const cacheUbicacionesML = {};
+function sinAcentos(t) {
+  return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+// Lista de ciudades por provincia (Mercado Libre, mismos nombres que usa Mercado Pago)
+async function obtenerCiudadesMLdeProvincia(provincia) {
+  const key = sinAcentos(provincia);
+  if (!key) return null;
+  if (cacheUbicacionesML[key]) return cacheUbicacionesML[key];
+  try {
+    const rPais = await fetch('https://api.mercadolibre.com/classified_locations/countries/AR', { signal: AbortSignal.timeout(8000) });
+    if (!rPais.ok) return null;
+    const pais = await rPais.json();
+    const estado = (pais.states || []).find(function(e) { return sinAcentos(e.name) === key; });
+    if (!estado) return null;
+    const rEst = await fetch('https://api.mercadolibre.com/classified_locations/states/' + estado.id, { signal: AbortSignal.timeout(8000) });
+    if (!rEst.ok) return null;
+    const det = await rEst.json();
+    const ciudades = (det.cities || []).map(function(c) { return c.name; }).sort();
+    if (!ciudades.length) return null;
+    cacheUbicacionesML[key] = { estado: estado.name, ciudades: ciudades };
+    return cacheUbicacionesML[key];
+  } catch (e) {
+    console.error('[ML ubicaciones]', e.message);
+    return null;
+  }
+}
+
 function normalizarProvinciaMP(p) {
   const s = String(p || '').trim().replace(/^provincia de\s+/i, '');
   if (/^(ciudad aut[oó]noma de buenos aires|ciudad de buenos aires|caba|autonomous city of buenos aires|buenos aires city)$/i.test(s)) return 'Capital Federal';
@@ -520,6 +548,10 @@ dispositivos: dispositivos || []
 });
 });
 // Paso 1: Vincular dispositivo + GUARDAR UBICACIÓN ELEGIDA
+app.get('/paneldecontrol/api/ciudades', requireAuth, async (req, res) => {
+  const ml = await obtenerCiudadesMLdeProvincia(normalizarProvinciaMP(req.query.provincia));
+  res.json({ ciudades: ml ? ml.ciudades : [] });
+});
 app.post('/paneldecontrol/api/vincular-dispositivo', requireAuth, async (req, res) => {
 const deviceId = String(req.body.deviceId || '').trim().toLowerCase();
 const codigo = canonico(req.body.codigo);
@@ -585,7 +617,17 @@ const { data: usuario } = await supabase
 .maybeSingle();
 if (usuario && usuario.mp_access_token && usuario.mp_user_id) {
 // Probar la ciudad elegida y, si Mercado Pago la rechaza, las alternativas de OpenStreetMap
-const candidatas = [ciudad].concat(alternativas).filter(function(v, i, arr) { return arr.indexOf(v) === i; });
+let candidatas = [ciudad].concat(alternativas).filter(function(v, i, arr) { return arr.indexOf(v) === i; });
+const ml = await obtenerCiudadesMLdeProvincia(normalizarProvinciaMP(provincia));
+if (ml) {
+// Priorizar las candidatas que figuran en la lista oficial (con su nombre exacto)
+const validas = [];
+candidatas.forEach(function(c) {
+const hit = ml.ciudades.find(function(n) { return sinAcentos(n) === sinAcentos(c); });
+if (hit && validas.indexOf(hit) === -1) validas.push(hit);
+});
+if (validas.length) candidatas = validas;
+}
 let creada = false;
 let ultimoError = '';
 for (const cand of candidatas) {
@@ -606,7 +648,10 @@ if (!/city_name/i.test(e.message)) break;
 if (creada) {
 emitirLog(req.user.id, 'SERVER', 'Sucursal y Caja creadas en MP para ' + deviceId);
 } else {
-emitirLog(req.user.id, 'ERROR', 'Equipo vinculado, pero falló creación de Sucursal/Caja: ' + ultimoError);
+const sugerencia = (ml && /city_name/i.test(ultimoError))
+? ' Ciudades de ' + ml.estado + ' según Mercado Libre: ' + ml.ciudades.slice(0, 80).join(', ') + '. Desvinculá y volvé a vincular eligiendo una.'
+: '';
+emitirLog(req.user.id, 'ERROR', 'Equipo vinculado, pero falló creación de Sucursal/Caja: ' + ultimoError + sugerencia);
 }
 }
 emitirLog(req.user.id, 'PANEL', 'Equipo ' + deviceId + ' vinculado en ' + direccion);
