@@ -81,10 +81,11 @@
             <p id="coords-display" class="text-[10px] text-gray-500 font-mono"></p>
             <input type="text" id="new-device-address" placeholder="Calle y número (se completa al marcar el mapa)" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-xs w-full focus:outline-none focus:border-yellow-500">
             <div class="grid grid-cols-2 gap-2">
-              <input type="text" id="new-device-city" placeholder="Ciudad" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-xs w-full focus:outline-none focus:border-yellow-500">
+              <input type="text" id="new-device-city" list="lista-ciudades" autocomplete="off" placeholder="Ciudad" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-xs w-full focus:outline-none focus:border-yellow-500">
               <input type="text" id="new-device-state" placeholder="Provincia" class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-xs w-full focus:outline-none focus:border-yellow-500">
             </div>
-            <p class="text-[10px] text-gray-500">Mercado Pago valida la ciudad: si falla, corregila a mano (ej. la localidad principal más cercana).</p>
+            <datalist id="lista-ciudades"></datalist>
+            <p id="ciudad-hint" class="text-[10px] text-gray-500">Mercado Pago solo acepta ciudades de su lista: elegila del desplegable.</p>
 
             <button id="btn-add-device" class="w-full bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold px-3 py-1.5 rounded text-xs transition">+ Vincular terminal</button>
           </div>
@@ -179,6 +180,7 @@ const logsPorDispositivo = {};
 let mapaLeaflet = null;
 let marcadorUbicacion = null;
 let ciudadesAlternativas = [];
+let ciudadesValidas = [];
 let selectedLat = -26.9961;
 let selectedLng = -54.4822;
 function esc(valor) {
@@ -226,6 +228,55 @@ actualizarPosicion(e.latlng.lat, e.latlng.lng);
 actualizarPosicion(selectedLat, selectedLng);
 setTimeout(function() { mapaLeaflet.invalidateSize(); }, 300);
 }
+function sinAcentos(t) {
+return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+function actualizarHintCiudad(mensajeExtra) {
+const hint = document.getElementById('ciudad-hint');
+const ciudad = document.getElementById('new-device-city').value;
+if (!ciudadesValidas.length) {
+hint.className = 'text-[10px] text-gray-500';
+hint.textContent = 'No se pudo cargar la lista de ciudades; se probará con lo que escribas.';
+return;
+}
+const ok = ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(ciudad); });
+hint.className = 'text-[10px] ' + (ok ? 'text-green-400' : 'text-yellow-400');
+hint.textContent = (ok ? '✓ Ciudad válida para Mercado Pago.' : '⚠ "' + ciudad + '" no figura en la lista de Mercado Pago: elegí la localidad más cercana del desplegable.') + (mensajeExtra ? ' ' + mensajeExtra : '');
+}
+async function cargarCiudades(provincia) {
+const dl = document.getElementById('lista-ciudades');
+ciudadesValidas = [];
+dl.innerHTML = '';
+if (!provincia || !sessionJWT) return actualizarHintCiudad();
+try {
+const res = await fetch('/paneldecontrol/api/ciudades?provincia=' + encodeURIComponent(provincia), {
+headers: { 'Authorization': 'Bearer ' + sessionJWT }
+});
+const data = await res.json();
+ciudadesValidas = data.ciudades || [];
+} catch (e) {
+ciudadesValidas = [];
+}
+ciudadesValidas.forEach(function(c) {
+const o = document.createElement('option');
+o.value = c;
+dl.appendChild(o);
+});
+// Si la ciudad detectada no está en la lista, probar con las alternativas de OpenStreetMap
+const inputCity = document.getElementById('new-device-city');
+let extra = '';
+if (ciudadesValidas.length && !ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(inputCity.value); })) {
+const alt = ciudadesAlternativas.find(function(a) { return ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(a); }); });
+if (alt) {
+const hit = ciudadesValidas.find(function(c) { return sinAcentos(c) === sinAcentos(alt); });
+extra = '(Ajustada automáticamente desde "' + inputCity.value + '")';
+inputCity.value = hit;
+}
+}
+actualizarHintCiudad(extra);
+}
+document.getElementById('new-device-city').addEventListener('input', function() { actualizarHintCiudad(); });
+document.getElementById('new-device-state').addEventListener('change', function(e) { cargarCiudades(e.target.value.trim()); });
 async function obtenerDireccionDesdeCoords(lat, lng) {
 const inputDir = document.getElementById('new-device-address');
 const inputCity = document.getElementById('new-device-city');
@@ -244,6 +295,7 @@ inputDir.value = ((a.road || a.pedestrian || '') + ' ' + (a.house_number || ''))
 inputCity.value = unicas[0] || '';
 ciudadesAlternativas = unicas.slice(1);
 inputState.value = String(a.state || '').replace(/^provincia de\s+/i, '').trim();
+await cargarCiudades(inputState.value);
 } catch (e) {
 inputDir.value = '';
 mostrarBanner('No se pudo obtener la dirección automáticamente. Completala a mano.', 'error');
