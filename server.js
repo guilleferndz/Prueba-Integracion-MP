@@ -84,6 +84,10 @@ async function requireAuth(req, res, next) {
   next();
 }
 
+const BUILD = '2026-12-02-comisiones-v3';
+const feePorOrden = {};   // orden -> comisión de servicio pedida al crear el QR
+console.log('[BOOT] build ' + BUILD);
+
 function emitirLog(usuarioId, origen, mensaje, deviceId) {
   if (!usuarioId) return;
   pusher.trigger('private-user-' + usuarioId, 'nuevo-evento', {
@@ -318,7 +322,7 @@ app.post('/paneldecontrol/api/crear-qr', async (req, res) => {
       device.external_pos_id = updatedDev && updatedDev.external_pos_id;
     }
 
-    emitirLog(device.usuario_id, deviceId, 'Solicitó QR In-Store. Monto: $' + device.monto);
+    emitirLog(device.usuario_id, deviceId, 'Solicitó QR In-Store. Monto: $' + device.monto + ' | Comisión servicio en base: ' + Number(device.comision_servicio || 0) + '%');
 
     const montoStr = Number(device.monto).toFixed(2);
     const pctServicio = Number(device.comision_servicio || 0);
@@ -353,14 +357,24 @@ app.post('/paneldecontrol/api/crear-qr', async (req, res) => {
       return { r: r, data: await r.json() };
     };
 
+    let feeAplicada = usarFee;
     let resultado = await crearOrden(usarFee);
-    if (!resultado.r.ok && usarFee && /marketplace|sponsor/i.test(JSON.stringify(resultado.data))) {
-      console.error('[MP] marketplace_fee rechazado; se crea la orden SIN comisión:', JSON.stringify(resultado.data));
+    if (!resultado.r.ok && usarFee) {
+      const e0 = resultado.data || {};
+      const detalleErr = (e0.errors && e0.errors[0] && ((e0.errors[0].code || '') + ': ' + (e0.errors[0].message || ''))) || e0.message || JSON.stringify(e0).slice(0, 200);
+      console.error('[MP] Orden con marketplace_fee rechazada:', JSON.stringify(e0));
+      feeAplicada = false;
       resultado = await crearOrden(false);
+      if (resultado.r.ok) {
+        emitirLog(device.usuario_id, 'ERROR', 'QR generado SIN comisión de servicio: Mercado Pago rechazó marketplace_fee (' + detalleErr + ')', deviceId);
+      }
+    } else if (resultado.r.ok && usarFee) {
+      emitirLog(device.usuario_id, 'SERVER', 'QR con comisión de servicio: $' + feeNum.toFixed(2) + ' (' + pctServicio + '%)', deviceId);
     }
     const mpResponse = resultado.r;
     const mpData = resultado.data;
     if (!mpResponse.ok) throw new Error(mpData.message || 'Error al crear orden QR en MP');
+    if (feeAplicada && mpData.id) feePorOrden[mpData.id] = feeNum;
 res.json({ success: true, qr_data: mpData.type_response.qr_data });
 } catch (error) {
 console.error(error);
@@ -446,7 +460,7 @@ app.post('/api/webhook', async (req, res) => {
     let porcentajeComision = 0;
 
     // Comisión del servicio (marketplace_fee): la que cobra quien mantiene el sistema
-    let comisionServicioMonto = Number(orderInfo.marketplace_fee || 0);
+    let comisionServicioMonto = Number(orderInfo.marketplace_fee || feePorOrden[orderInfo.id] || feePorOrden[orderId] || 0);
     if (primerPago.id) {
       const payRes = await fetch(MP_API + '/v1/payments/' + encodeURIComponent(primerPago.id), {
         headers: { 'Authorization': 'Bearer ' + usuario.mp_access_token }
@@ -462,6 +476,9 @@ app.post('/api/webhook', async (req, res) => {
             .reduce(function(s, f) { return s + Number(f.amount || 0); }, 0);
         }
       }
+    }
+    if (montoNeto === montoBruto && comisionServicioMonto > 0) {
+      montoNeto = Number((montoBruto - comisionServicioMonto).toFixed(2));
     }
     if (montoBruto > 0 && comisionServicioMonto > 0) {
       porcentajeComision = Number(((comisionServicioMonto / montoBruto) * 100).toFixed(2));
@@ -505,7 +522,7 @@ app.post('/api/webhook', async (req, res) => {
     emitirLog(
       device.usuario_id,
       'MP_WEBHOOK',
-      'Orden ' + orderId + ' - Estado: ' + orderInfo.status + ' (' + detalle + ') [' + (action || 'sin acción') + ']' + (aprobado ? (' | Bruto: $' + montoBruto + ' | Neto: $' + montoNeto + ' | Comisión servicio: ' + porcentajeComision + '%') : ''),
+      'Orden ' + orderId + ' - Estado: ' + orderInfo.status + ' (' + detalle + ') [' + (action || 'sin acción') + '] fee en orden: ' + (orderInfo.marketplace_fee != null ? orderInfo.marketplace_fee : 'ausente') + (aprobado ? (' | Bruto: $' + montoBruto + ' | Neto: $' + montoNeto + ' | Comisión servicio: ' + porcentajeComision + '%') : ''),
       deviceId
     );
 
@@ -543,6 +560,7 @@ function requireAdmin(req, res, next) {
   next();
 }
 
+app.get('/api/version', (req, res) => res.json({ build: BUILD }));
 app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
 
 app.get('/admin/api/dispositivos', requireAuth, requireAdmin, async (req, res) => {
@@ -577,9 +595,13 @@ app.post('/admin/api/comision', requireAuth, requireAdmin, async (req, res) => {
     .from('dispositivos')
     .update({ comision_servicio: Number(comision.toFixed(2)) })
     .eq('device_id', deviceId)
-    .select('device_id');
-  if (error || !data || data.length === 0) {
-    return res.status(400).json({ error: 'No se pudo actualizar el equipo' });
+    .select('device_id, comision_servicio');
+  if (error) {
+    console.error('[ADMIN] error guardando comisión:', error.message);
+    return res.status(400).json({ error: 'Supabase: ' + error.message });
+  }
+  if (!data || data.length === 0) {
+    return res.status(400).json({ error: 'No se actualizó ninguna fila (revisá que el equipo exista y que SUPABASE_SERVICE_ROLE_KEY esté configurada en Render)' });
   }
   console.log('[ADMIN] ' + req.user.email + ' fijó comisión ' + comision + '% en ' + deviceId);
   try {
@@ -588,7 +610,7 @@ app.post('/admin/api/comision', requireAuth, requireAdmin, async (req, res) => {
   } catch (e) {
     console.error('Error avisando al equipo:', e.message);
   }
-  res.json({ success: true });
+  res.json({ success: true, guardado: data[0].comision_servicio });
 });
 
 // ==========================================
