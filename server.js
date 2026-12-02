@@ -363,33 +363,64 @@ res.status(500).json({ success: false, error: error.message });
 // WEBHOOK DE MERCADO PAGO (ORDERS IN-STORE)
 // ==========================================
 const pagosProcesados = new Set();
+const dormir = function(ms) { return new Promise(function(r) { setTimeout(r, ms); }); };
 app.post('/api/webhook', async (req, res) => {
   res.sendStatus(200);
 
   try {
-    const type = (req.body && req.body.type) || req.query.type || req.query.topic;
-    const orderId = (req.body && req.body.data && req.body.data.id) || req.query['data.id'];
-    const mpUserId = String((req.body && req.body.user_id) || '');
+    const body = req.body || {};
+    const type = body.type || req.query.type || req.query.topic || '';
+    const action = body.action || '';
+    const dataObj = body.data || {};
+    const orderId = dataObj.id || req.query['data.id'] || req.query.id;
+    const extRef = dataObj.external_reference || '';
+    const mpUserId = String(body.user_id || '');
+    console.log('[WEBHOOK] type=' + type + ' action=' + action + ' orden=' + orderId + ' extRef=' + extRef + ' user_id=' + mpUserId);
 
-    if (type !== 'order' || !orderId || !mpUserId) return;
+    if (!orderId) { console.log('[WEBHOOK] ignorado: sin id de orden'); return; }
+    if (type && !/order/i.test(type)) { console.log('[WEBHOOK] ignorado: tipo ' + type); return; }
     if (pagosProcesados.has(String(orderId))) return;
 
-    const { data: usuario } = await supabase
-      .from('usuarios')
-      .select('id, mp_access_token')
-      .eq('mp_user_id', mpUserId)
-      .maybeSingle();
+    // Buscar al dueño: primero por el equipo (external_reference) y, si no, por el user_id de Mercado Pago
+    let usuario = null;
+    if (extRef) {
+      const { data: devRef } = await supabase
+        .from('dispositivos').select('usuario_id').eq('device_id', extRef).maybeSingle();
+      if (devRef && devRef.usuario_id) {
+        const { data: u } = await supabase
+          .from('usuarios').select('id, mp_access_token').eq('id', devRef.usuario_id).maybeSingle();
+        usuario = u;
+      }
+    }
+    if ((!usuario || !usuario.mp_access_token) && mpUserId) {
+      const { data: u } = await supabase
+        .from('usuarios').select('id, mp_access_token').eq('mp_user_id', mpUserId).maybeSingle();
+      usuario = u;
+    }
+    if (!usuario || !usuario.mp_access_token) {
+      console.error('[WEBHOOK] no se encontró el usuario de la orden ' + orderId + ' (extRef=' + extRef + ', user_id=' + mpUserId + ')');
+      return;
+    }
 
-    if (!usuario || !usuario.mp_access_token) return;
+    // Leer la orden; si la notificación dice "processed" pero la consulta aún no lo refleja, reintentar
+    let orderInfo = null;
+    for (let intento = 0; intento < 3; intento++) {
+      const orderResponse = await fetch(MP_API + '/v1/orders/' + encodeURIComponent(orderId), {
+        headers: { 'Authorization': 'Bearer ' + usuario.mp_access_token }
+      });
+      const json = await orderResponse.json();
+      if (!orderResponse.ok) {
+        console.error('[WEBHOOK] error leyendo orden', orderResponse.status, JSON.stringify(json));
+        emitirLog(usuario.id, 'ERROR', 'No se pudo leer la orden ' + orderId + ' en Mercado Pago (HTTP ' + orderResponse.status + ')', extRef || null);
+        return;
+      }
+      orderInfo = json;
+      if (orderInfo.status !== 'created' || action !== 'order.processed') break;
+      await dormir(1500);
+    }
 
-    const orderResponse = await fetch(MP_API + '/v1/orders/' + encodeURIComponent(orderId), {
-      headers: { 'Authorization': 'Bearer ' + usuario.mp_access_token }
-    });
-    const orderInfo = await orderResponse.json();
-    if (!orderResponse.ok) return;
-
-    const deviceId = orderInfo.external_reference;
-    if (!deviceId) return;
+    const deviceId = orderInfo.external_reference || extRef;
+    if (!deviceId) { console.error('[WEBHOOK] la orden ' + orderId + ' no tiene external_reference'); return; }
 
     const { data: device } = await supabase
       .from('dispositivos')
@@ -397,7 +428,7 @@ app.post('/api/webhook', async (req, res) => {
       .eq('device_id', deviceId)
       .single();
 
-    if (!device) return;
+    if (!device) { console.error('[WEBHOOK] equipo no encontrado: ' + deviceId); return; }
 
     // Extraer datos financieros del pago dentro de la orden
     const pagos = (orderInfo.transactions && orderInfo.transactions.payments) || [];
