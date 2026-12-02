@@ -142,6 +142,24 @@ async function autenticarEquipo(deviceId, secreto) {
 // ==========================================
 // FUNCIÓN: CREAR SUCURSAL (STORE) Y CAJA (POS) EN MERCADO PAGO
 // ==========================================
+function normalizarProvinciaMP(p) {
+  const s = String(p || '').trim().replace(/^provincia de\s+/i, '');
+  if (/^(ciudad aut[oó]noma de buenos aires|ciudad de buenos aires|caba|autonomous city of buenos aires|buenos aires city)$/i.test(s)) return 'Capital Federal';
+  if (/^tierra del fuego/i.test(s)) return 'Tierra del Fuego';
+  return s;
+}
+
+async function mpBuscarPrimero(path, accessToken) {
+  try {
+    const r = await fetch(MP_API + path, { headers: { 'Authorization': 'Bearer ' + accessToken } });
+    if (!r.ok) return null;
+    const d = await r.json();
+    return (d && d.results && d.results[0]) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
 async function configurarSucursalYCajaMP(device, mpUserId, accessToken) {
   if (device.external_pos_id && device.mp_pos_id) return true;
 
@@ -149,75 +167,85 @@ async function configurarSucursalYCajaMP(device, mpUserId, accessToken) {
   const externalStoreId = 'STORE' + cleanId;
   const externalPosId = 'POS' + cleanId;
 
-  const lat = Number(device.ubicacion_lat) || -26.9961;
-  const lng = Number(device.ubicacion_lng) || -54.4822;
-  const dirCompleta = String(device.ubicacion_direccion || 'Av. Principal 100, San Vicente, Misiones');
+  // La dirección se guarda como "Calle 123, Ciudad, Provincia"
+  const lat = Number(device.ubicacion_lat);
+  const lng = Number(device.ubicacion_lng);
+  const dirCompleta = String(device.ubicacion_direccion || '');
   const partes = dirCompleta.split(',').map(function(p) { return p.trim(); });
+  const ciudad = partes[1] || '';
+  const provincia = normalizarProvinciaMP(partes[2] || '');
+  const mCalle = (partes[0] || '').match(/^(.*?)\s+(\d+[A-Za-z]?|S\/N)$/i);
+  const calle = (mCalle ? mCalle[1] : (partes[0] || '')).trim();
+  const numero = mCalle ? mCalle[2] : 'S/N';
 
-  const calleYNum = partes[0] || 'Av. Principal 100';
-  const matchNum = calleYNum.match(/\d+/);
-  const numero = matchNum ? matchNum[0] : '100';
-  const calle = calleYNum.replace(/\d+/, '').trim() || 'Av. Principal';
-  const ciudad = partes[1] || 'San Vicente';
-  const provincia = partes[2] || 'Misiones';
+  if (!lat || !lng || !calle || !ciudad || !provincia) {
+    throw new Error('Dirección incompleta del equipo (calle/ciudad/provincia). Desvinculá y volvé a vincular eligiendo la ubicación.');
+  }
+  const ctx = ' [calle="' + calle + '", n°="' + numero + '", ciudad="' + ciudad + '", provincia="' + provincia + '"]';
 
-  // 1. Crear Sucursal (Store)
-  const storeRes = await fetch(MP_API + '/users/' + encodeURIComponent(mpUserId) + '/stores', {
-    method: 'POST',
-    headers: {
-      'Authorization': 'Bearer ' + accessToken,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      name: 'Punto Vending ' + device.device_id,
-      external_id: externalStoreId,
-      location: {
-        street_number: String(numero),
-        street_name: String(calle),
-        city_name: String(ciudad),
-        state_name: String(provincia),
-        latitude: lat,
-        longitude: lng,
-        reference: dirCompleta
-      }
-    })
-  });
-
-  const storeData = await storeRes.json();
-  if (!storeRes.ok) {
-    console.error('[MP STORE ERROR]', storeData);
-    throw new Error(storeData.message || 'No se pudo crear la sucursal en Mercado Pago');
+  // 1. Sucursal (Store): reutilizar si ya existe, si no crearla
+  let storeId = null;
+  const existente = await mpBuscarPrimero('/users/' + encodeURIComponent(mpUserId) + '/stores/search?external_id=' + encodeURIComponent(externalStoreId), accessToken);
+  if (existente && existente.id) {
+    storeId = existente.id;
+  } else {
+    const storeRes = await fetch(MP_API + '/users/' + encodeURIComponent(mpUserId) + '/stores', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Punto Vending ' + device.device_id,
+        external_id: externalStoreId,
+        location: {
+          street_number: String(numero),
+          street_name: String(calle),
+          city_name: String(ciudad),
+          state_name: String(provincia),
+          latitude: lat,
+          longitude: lng,
+          reference: dirCompleta
+        }
+      })
+    });
+    const storeData = await storeRes.json();
+    if (!storeRes.ok) {
+      console.error('[MP STORE ERROR]', JSON.stringify(storeData), ctx);
+      throw new Error((storeData.message || 'No se pudo crear la sucursal en Mercado Pago') + ctx);
+    }
+    storeId = storeData.id;
   }
 
-  // 2. Crear Caja (POS) dentro de la Sucursal recién creada
-  const posRes = await fetch(MP_API + '/pos', {
-    method: 'POST',
-    headers: {
-      'Authorization': 'Bearer ' + accessToken,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      name: 'Caja ' + device.device_id,
-      fixed_amount: true,
-      category: 621102,
-      store_id: storeData.id,
-      external_store_id: externalStoreId,
-      external_id: externalPosId
-    })
-  });
-
-  const posData = await posRes.json();
-  if (!posRes.ok) {
-    console.error('[MP POS ERROR]', posData);
-    throw new Error(posData.message || 'No se pudo crear la caja (POS) en Mercado Pago');
+  // 2. Caja (POS): reutilizar si ya existe, si no crearla
+  let posId = null;
+  const posExistente = await mpBuscarPrimero('/pos?external_id=' + encodeURIComponent(externalPosId), accessToken);
+  if (posExistente && posExistente.id) {
+    posId = posExistente.id;
+  } else {
+    const posRes = await fetch(MP_API + '/pos', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Caja ' + device.device_id,
+        fixed_amount: true,
+        category: 621102,
+        store_id: storeId,
+        external_store_id: externalStoreId,
+        external_id: externalPosId
+      })
+    });
+    const posData = await posRes.json();
+    if (!posRes.ok) {
+      console.error('[MP POS ERROR]', JSON.stringify(posData));
+      throw new Error(posData.message || 'No se pudo crear la caja (POS) en Mercado Pago');
+    }
+    posId = posData.id;
   }
 
-  // 3. Guardar IDs en Supabase (solo las columnas que ya creaste)
+  // 3. Guardar IDs en Supabase
   await supabase
     .from('dispositivos')
     .update({
-      mp_store_id: String(storeData.id),
-      mp_pos_id: String(posData.id),
+      mp_store_id: String(storeId),
+      mp_pos_id: String(posId),
       external_pos_id: externalPosId
     })
     .eq('device_id', device.device_id);
@@ -495,14 +523,20 @@ dispositivos: dispositivos || []
 app.post('/paneldecontrol/api/vincular-dispositivo', requireAuth, async (req, res) => {
 const deviceId = String(req.body.deviceId || '').trim().toLowerCase();
 const codigo = canonico(req.body.codigo);
-const { direccion, calle, numero, ciudad, provincia, lat, lng } = req.body;
+const { lat, lng } = req.body;
+const limpiar = function(v) { return String(v || '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80); };
+const calle = limpiar(req.body.calle);
+const numero = limpiar(req.body.numero) || 'S/N';
+const ciudad = limpiar(req.body.ciudad);
+const provincia = limpiar(req.body.provincia);
 if (!/^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/.test(deviceId)) {
 return res.status(400).json({ error: 'Formato de ID inválido. Debe ser xxxx-xxxx-xxxx' });
 }
 if (!codigo) return res.status(400).json({ error: 'Ingresá el código de vinculación' });
-if (!lat || !lng || !direccion) {
-return res.status(400).json({ error: 'Seleccioná la ubicación donde funcionará el equipo' });
+if (!lat || !lng || !calle || !ciudad || !provincia) {
+return res.status(400).json({ error: 'Seleccioná la ubicación donde funcionará el equipo (calle, ciudad y provincia)' });
 }
+const direccion = calle + ' ' + numero + ', ' + ciudad + ', ' + provincia;
 if (!permitirIntento('vincular:' + req.user.id)) {
 return res.status(429).json({ error: 'Demasiados intentos. Probá de nuevo en unos minutos.' });
 }
