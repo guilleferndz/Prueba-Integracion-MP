@@ -241,7 +241,7 @@ return;
 }
 const ok = ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(ciudad); });
 hint.className = 'text-[10px] ' + (ok ? 'text-green-400' : 'text-yellow-400');
-hint.textContent = (ok ? '✓ Ciudad válida para Mercado Pago.' : '⚠ "' + ' Si no podes vincular con el gps elegí el departamento más cercano del desplegable.') + (mensajeExtra ? ' ' + mensajeExtra : '');
+hint.textContent = (ok ? '✓ Ciudad válida para Mercado Pago.' : '⚠ "' + ciudad + '" Si no podes vincular con el gps elegí el departamento más cercano del desplegable.') + (mensajeExtra ? ' ' + mensajeExtra : '');
 }
 async function cargarCiudades(provincia) {
 const dl = document.getElementById('lista-ciudades');
