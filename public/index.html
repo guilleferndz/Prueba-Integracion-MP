@@ -121,7 +121,7 @@
         <div id="metrics-panel" class="hidden bg-gray-800 p-4 rounded-lg border border-gray-700">
           <div class="flex items-center justify-between mb-3">
             <h2 class="text-sm font-semibold text-gray-300">Métricas · <span id="metrics-device-title" class="font-mono text-yellow-400"></span></h2>
-            <button id="btn-reset-metrics" class="text-[11px] px-2 py-1 bg-gray-900 hover:bg-gray-700 border border-gray-600 rounded text-gray-400 transition">Reiniciar</button>
+            <button id="btn-reset-metrics" class="text-[11px] px-2 py-1 bg-gray-900 hover:bg-gray-700 border border-gray-600 rounded text-gray-400 transition">Reiniciar período</button>
           </div>
           <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
             <div class="bg-gray-900 rounded p-3 border border-gray-700">
@@ -241,7 +241,7 @@ return;
 }
 const ok = ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(ciudad); });
 hint.className = 'text-[10px] ' + (ok ? 'text-green-400' : 'text-yellow-400');
-hint.textContent = (ok ? '✓ Ciudad válida para Mercado Pago.' : '⚠ "' + ciudad + '" Si no podes vincular con el gps elegí el departamento más cercano del desplegable.') + (mensajeExtra ? ' ' + mensajeExtra : '');
+hint.textContent = (ok ? '✓ Ciudad válida para Mercado Pago.' : '⚠ "' + ciudad + '" no figura en la lista de Mercado Pago: elegí la localidad más cercana del desplegable.') + (mensajeExtra ? ' ' + mensajeExtra : '');
 }
 async function cargarCiudades(provincia) {
 const dl = document.getElementById('lista-ciudades');
@@ -320,40 +320,50 @@ obtenerDireccionDesdeCoords(selectedLat, selectedLng);
 mostrarBanner('No se pudo obtener tu ubicación GPS. Marcá el punto manualmente en el mapa.', 'error');
 });
 };
-// ---------- MÉTRICAS POR DISPOSITIVO (LOCALSTORAGE) ----------
-function obtenerMetricas(deviceId) {
-try {
-const raw = localStorage.getItem('mtml_metrics_' + deviceId);
-if (raw) return JSON.parse(raw);
-} catch (e) {}
+// ---------- MÉTRICAS PERSISTENTES (SUPABASE) ----------
+const metricasVacias = function() {
 return { totalOps: 0, netIncome: 0, approved: 0, rejected: 0, lastFeePercent: 0, avgFeePercent: 0, feeSum: 0 };
-}
-function guardarMetricas(deviceId, data) {
+};
+let metricasCache = {};
+async function obtenerMetricas(deviceId) {
+if (!deviceId) return metricasVacias();
 try {
-localStorage.setItem('mtml_metrics_' + deviceId, JSON.stringify(data));
-} catch (e) {}
+const res = await fetch('/paneldecontrol/api/metricas/' + encodeURIComponent(deviceId), {
+headers: { 'Authorization': 'Bearer ' + sessionJWT }
+});
+if (!res.ok) throw new Error('No se pudieron consultar las métricas');
+const data = await res.json();
+metricasCache[deviceId] = data.metricas || metricasVacias();
+return metricasCache[deviceId];
+} catch (e) {
+console.error('Error consultando métricas:', e);
+return metricasCache[deviceId] || metricasVacias();
 }
-function actualizarPanelMetricas() {
+}
+async function actualizarPanelMetricas() {
 const panel = document.getElementById('metrics-panel');
-if (!selectedDeviceId) {
-panel.classList.add('hidden');
-return;
-}
+if (!selectedDeviceId) { panel.classList.add('hidden'); return; }
 panel.classList.remove('hidden');
 document.getElementById('metrics-device-title').textContent = selectedDeviceId;
-const m = obtenerMetricas(selectedDeviceId);
+const deviceId = selectedDeviceId;
+const m = await obtenerMetricas(deviceId);
+// Evitar que una respuesta tardía de otro dispositivo cambie el panel actual.
+if (deviceId !== selectedDeviceId) return;
 document.getElementById('stat-total-ops').textContent = m.totalOps;
 document.getElementById('stat-net-income').textContent = '$' + Number(m.netIncome).toFixed(2);
 document.getElementById('stat-approved').textContent = m.approved;
 document.getElementById('stat-rejected').textContent = m.rejected;
-document.getElementById('stat-fee-percent').textContent = m.lastFeePercent + '%';
-document.getElementById('stat-fee-sub').textContent = m.approved > 0 ? ('Prom: ' + m.avgFeePercent + '%') : 'Sin cobros aún';
+document.getElementById('stat-fee-percent').textContent = Number(m.lastFeePercent || 0) + '%';
+document.getElementById('stat-fee-sub').textContent = m.approved > 0 ? ('Prom: ' + Number(m.avgFeePercent || 0) + '%') : 'Sin cobros aún';
 }
-document.getElementById('btn-reset-metrics').onclick = function() {
+document.getElementById('btn-reset-metrics').onclick = async function() {
 if (!selectedDeviceId) return;
-if (!confirm('¿Reiniciar los contadores locales de ' + selectedDeviceId + '?')) return;
-guardarMetricas(selectedDeviceId, { totalOps: 0, netIncome: 0, approved: 0, rejected: 0, lastFeePercent: 0, avgFeePercent: 0, feeSum: 0 });
-actualizarPanelMetricas();
+if (!confirm('¿Reiniciar el período de métricas de ' + selectedDeviceId + '? Los pagos históricos no se borran.')) return;
+const res = await fetch('/paneldecontrol/api/metricas/' + encodeURIComponent(selectedDeviceId) + '/reiniciar', {
+method: 'POST', headers: { 'Authorization': 'Bearer ' + sessionJWT }
+});
+if (!res.ok) return mostrarBanner('No se pudo reiniciar el período de métricas.', 'error');
+await actualizarPanelMetricas();
 };
 // ---------- SESIÓN ----------
 _supabase.auth.onAuthStateChange(function(event, session) {
@@ -567,6 +577,7 @@ const calle = mNum ? mNum[1] : calleNum;
 const numero = mNum ? mNum[2] : 'S/N';
 if (!deviceId || !codigo) return mostrarBanner('Completá el ID y el código de vinculación.', 'error');
 if (!calle || !ciudad || !provincia || !selectedLat || !selectedLng) return mostrarBanner('Marcá el mapa y completá calle, ciudad y provincia.', 'error');
+const direccion = [calleNum, ciudad, provincia].filter(Boolean).join(', ');
 const res = await fetch('/paneldecontrol/api/vincular-dispositivo', {
 method: 'POST',
 headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
@@ -665,18 +676,6 @@ const channel = pusher.subscribe('private-user-' + currentUserId);
 channel.bind('nuevo-evento', registrarEventoEnMemoria);
 channel.bind('metrica-pago', function(data) {
 if (!data || !data.device_id) return;
-const m = obtenerMetricas(data.device_id);
-m.totalOps += 1;
-if (data.aprobado) {
-m.approved += 1;
-m.netIncome = Number((m.netIncome + Number(data.monto_neto || 0)).toFixed(2));
-m.lastFeePercent = Number(data.porcentaje_comision || 0);
-m.feeSum = Number((m.feeSum + m.lastFeePercent).toFixed(2));
-m.avgFeePercent = Number((m.feeSum / m.approved).toFixed(2));
-} else {
-m.rejected += 1;
-}
-guardarMetricas(data.device_id, m);
 if (data.device_id === selectedDeviceId) {
 actualizarPanelMetricas();
 }
