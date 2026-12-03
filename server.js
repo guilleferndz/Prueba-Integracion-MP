@@ -128,6 +128,46 @@ async function asegurarUsuario(user) {
     .upsert({ id: user.id, email: user.email }, { onConflict: 'id', ignoreDuplicates: true });
 }
 
+// Renovación OAuth de Mercado Pago. El refresh_token puede rotar: siempre persistir el nuevo.
+const renovacionesMP = new Map();
+async function obtenerTokenMP(userId, forzar = false) {
+  if (renovacionesMP.has(userId)) return renovacionesMP.get(userId);
+  const promesa = (async function() {
+    const { data: usuario, error } = await supabase.from('usuarios')
+      .select('mp_access_token, mp_refresh_token, mp_token_expires_at')
+      .eq('id', userId).maybeSingle();
+    if (error) throw new Error('No se pudo leer la cuenta de Mercado Pago: ' + error.message);
+    if (!usuario || !usuario.mp_access_token) throw new Error('Mercado Pago no está vinculado');
+    const vence = usuario.mp_token_expires_at ? Date.parse(usuario.mp_token_expires_at) : 0;
+    const necesitaRefresh = forzar || !vence || vence <= Date.now() + 5 * 60 * 1000;
+    if (!necesitaRefresh || !usuario.mp_refresh_token) return usuario.mp_access_token;
+    const response = await fetch(MP_API + '/oauth/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: process.env.MERCADO_PAGO_CLIENT_ID,
+        client_secret: process.env.MERCADO_PAGO_CLIENT_SECRET,
+        grant_type: 'refresh_token', refresh_token: usuario.mp_refresh_token
+      })
+    });
+    const tokenData = await response.json();
+    if (!response.ok || tokenData.error || !tokenData.access_token) {
+      console.error('[MP OAuth refresh] falló para usuario ' + userId + ':', tokenData.error || tokenData.message || response.status);
+      // Si el token todavía no venció, permitir que la operación actual lo intente.
+      if (vence > Date.now()) return usuario.mp_access_token;
+      throw new Error('No se pudo renovar Mercado Pago. Volvé a vincular la cuenta.');
+    }
+    const expiracion = new Date(Date.now() + Number(tokenData.expires_in || 21600) * 1000).toISOString();
+    const update = { mp_access_token: tokenData.access_token, mp_token_expires_at: expiracion };
+    if (tokenData.refresh_token) update.mp_refresh_token = tokenData.refresh_token;
+    const { error: saveError } = await supabase.from('usuarios').update(update).eq('id', userId);
+    if (saveError) throw new Error('No se pudo guardar el token renovado: ' + saveError.message);
+    console.log('[MP OAuth] token renovado para usuario ' + userId);
+    return tokenData.access_token;
+  })();
+  renovacionesMP.set(userId, promesa);
+  try { return await promesa; } finally { renovacionesMP.delete(userId); }
+}
+
 function generarCodigo() {
   let c = '';
   for (let i = 0; i < 8; i++) c += ALFABETO_CODIGO[crypto.randomInt(ALFABETO_CODIGO.length)];
@@ -307,7 +347,8 @@ app.post('/paneldecontrol/api/crear-qr', async (req, res) => {
       return res.status(400).json({ error: 'El equipo todavía no fue vinculado a una cuenta', code: 'SIN_DUENO' });
     }
 
-    const tokenCliente = device.usuarios && device.usuarios.mp_access_token;
+    const tokenClienteOriginal = device.usuarios && device.usuarios.mp_access_token;
+    const tokenCliente = device.usuario_id ? await obtenerTokenMP(device.usuario_id) : tokenClienteOriginal;
     const mpUserId = device.usuarios && device.usuarios.mp_user_id;
 
     if (!tokenCliente || !mpUserId) {
@@ -424,11 +465,13 @@ app.post('/api/webhook', async (req, res) => {
       return;
     }
 
+    const tokenMPActual = await obtenerTokenMP(usuario.id);
+
     // Leer la orden; si la notificación dice "processed" pero la consulta aún no lo refleja, reintentar
     let orderInfo = null;
     for (let intento = 0; intento < 3; intento++) {
       const orderResponse = await fetch(MP_API + '/v1/orders/' + encodeURIComponent(orderId), {
-        headers: { 'Authorization': 'Bearer ' + usuario.mp_access_token }
+        headers: { 'Authorization': 'Bearer ' + tokenMPActual }
       });
       const json = await orderResponse.json();
       if (!orderResponse.ok) {
@@ -463,7 +506,7 @@ app.post('/api/webhook', async (req, res) => {
     let comisionServicioMonto = Number(orderInfo.marketplace_fee || feePorOrden[orderInfo.id] || feePorOrden[orderId] || 0);
     if (primerPago.id) {
       const payRes = await fetch(MP_API + '/v1/payments/' + encodeURIComponent(primerPago.id), {
-        headers: { 'Authorization': 'Bearer ' + usuario.mp_access_token }
+        headers: { 'Authorization': 'Bearer ' + tokenMPActual }
       });
       if (payRes.ok) {
         const payDetail = await payRes.json();
@@ -643,6 +686,7 @@ const { error: dbErr } = await supabase
 .update({
 mp_access_token: tokenData.access_token,
 mp_refresh_token: tokenData.refresh_token,
+mp_token_expires_at: new Date(Date.now() + Number(tokenData.expires_in || 21600) * 1000).toISOString(),
 mp_user_id: mpUserId
 })
 .eq('id', userId);
@@ -670,6 +714,47 @@ res.redirect('/paneldecontrol?error=mp_auth_failed');
 // ==========================================
 // API PRIVADA DEL PANEL
 // ==========================================
+// Métricas consultadas desde pagos_procesados (persistente, no depende del navegador).
+app.get('/paneldecontrol/api/metricas/:deviceId', requireAuth, async (req, res) => {
+  const deviceId = String(req.params.deviceId || '').trim().toLowerCase();
+  const { data: device, error: deviceError } = await supabase.from('dispositivos')
+    .select('device_id').eq('device_id', deviceId).eq('usuario_id', req.user.id).maybeSingle();
+  if (deviceError || !device) return res.status(404).json({ error: 'Dispositivo no encontrado' });
+  const { data: reset } = await supabase.from('metricas_reinicio')
+    .select('reiniciado_en').eq('usuario_id', req.user.id).eq('device_id', deviceId).maybeSingle();
+  let query = supabase.from('pagos_procesados')
+    .select('estado,monto_bruto,monto_neto,comision_servicio,created_at')
+    .eq('device_id', deviceId).order('created_at', { ascending: true });
+  if (reset && reset.reiniciado_en) query = query.gt('created_at', reset.reiniciado_en);
+  const { data: pagos, error } = await query;
+  if (error) return res.status(500).json({ error: 'No se pudieron consultar los pagos: ' + error.message });
+  const rows = pagos || [];
+  const aprobados = rows.filter(p => p.estado === 'processed');
+  const rechazados = rows.filter(p => p.estado === 'failed' || p.estado === 'canceled');
+  const netIncome = aprobados.reduce((sum, p) => sum + Number(p.monto_neto || 0), 0);
+  const porcentajes = aprobados.map(p => Number(p.monto_bruto || 0) > 0
+    ? Number(((Number(p.comision_servicio || 0) / Number(p.monto_bruto)) * 100).toFixed(2)) : 0);
+  const feeSum = porcentajes.reduce((sum, n) => sum + n, 0);
+  res.json({ metricas: {
+    totalOps: rows.length, netIncome: Number(netIncome.toFixed(2)),
+    approved: aprobados.length, rejected: rechazados.length,
+    lastFeePercent: porcentajes.length ? porcentajes[porcentajes.length - 1] : 0,
+    avgFeePercent: porcentajes.length ? Number((feeSum / porcentajes.length).toFixed(2)) : 0,
+    feeSum: Number(feeSum.toFixed(2))
+  }});
+});
+app.post('/paneldecontrol/api/metricas/:deviceId/reiniciar', requireAuth, async (req, res) => {
+  const deviceId = String(req.params.deviceId || '').trim().toLowerCase();
+  const { data: device } = await supabase.from('dispositivos')
+    .select('device_id').eq('device_id', deviceId).eq('usuario_id', req.user.id).maybeSingle();
+  if (!device) return res.status(404).json({ error: 'Dispositivo no encontrado' });
+  const { error } = await supabase.from('metricas_reinicio').upsert({
+    usuario_id: req.user.id, device_id: deviceId, reiniciado_en: new Date().toISOString()
+  }, { onConflict: 'usuario_id,device_id' });
+  if (error) return res.status(500).json({ error: 'No se pudo reiniciar el período: ' + error.message });
+  res.json({ success: true });
+});
+
 app.post('/paneldecontrol/api/pusher-auth', requireAuth, (req, res) => {
 const { socket_id, channel_name } = req.body;
 if (channel_name !== 'private-user-' + req.user.id) {
@@ -770,6 +855,7 @@ const { data: usuario } = await supabase
 .eq('id', req.user.id)
 .maybeSingle();
 if (usuario && usuario.mp_access_token && usuario.mp_user_id) {
+const tokenMPVigente = await obtenerTokenMP(req.user.id);
 // Probar la ciudad elegida y, si Mercado Pago la rechaza, las alternativas de OpenStreetMap
 let candidatas = [ciudad].concat(alternativas).filter(function(v, i, arr) { return arr.indexOf(v) === i; });
 const ml = await obtenerCiudadesMLdeProvincia(normalizarProvinciaMP(provincia));
@@ -787,7 +873,7 @@ let ultimoError = '';
 for (const cand of candidatas) {
 const dirCand = calle + ' ' + numero + ', ' + cand + ', ' + provincia;
 try {
-await configurarSucursalYCajaMP(Object.assign({}, actualizado[0], { ubicacion_direccion: dirCand }), usuario.mp_user_id, usuario.mp_access_token);
+await configurarSucursalYCajaMP(Object.assign({}, actualizado[0], { ubicacion_direccion: dirCand }), usuario.mp_user_id, tokenMPVigente);
 if (cand !== ciudad) {
 await supabase.from('dispositivos').update({ ubicacion_direccion: dirCand }).eq('device_id', deviceId);
 emitirLog(req.user.id, 'SERVER', 'Mercado Pago aceptó la ciudad "' + cand + '" (se rechazó "' + ciudad + '")');
