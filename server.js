@@ -416,7 +416,12 @@ app.post('/paneldecontrol/api/crear-qr', async (req, res) => {
     const mpData = resultado.data;
     if (!mpResponse.ok) throw new Error(mpData.message || 'Error al crear orden QR en MP');
     if (feeAplicada && mpData.id) feePorOrden[mpData.id] = feeNum;
-res.json({ success: true, qr_data: mpData.type_response.qr_data });
+res.json({
+      success: true,
+      qr_data: mpData.type_response.qr_data,
+      monto: Number(device.monto),
+      tiempo: Number(device.tiempo || TIEMPO_POR_DEFECTO)
+    });
 } catch (error) {
 console.error(error);
 res.status(500).json({ success: false, error: error.message });
