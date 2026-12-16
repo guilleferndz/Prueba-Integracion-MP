@@ -1422,7 +1422,7 @@ console.log('[BOOT] reembolso automático: ' + (AUTO_REFUND ? 'ACTIVADO' : 'desa
 // ==========================================
 // INICIALIZACIÓN
 // ==========================================
-['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'MERCADO_PAGO_CLIENT_ID', 'MERCADO_PAGO_CLIENT_SECRET', 'PUSHER_APP_ID', 'PUSHER_KEY', 'PUSHER_SECRET', 'PUSHER_CLUSTER']
+['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'MERCADO_PAGO_CLIENT_ID', 'MERCADO_PAGO_CLIENT_SECRET', 'PUSHER_APP_ID', 'PUSHER_KEY', 'PUSHER_SECRET', 'PUSHER_CLUSTER', 'MP_WEBHOOK_SECRET']
 .forEach(v => { if (!process.env[v]) console.warn('[CONFIG] Falta la variable de entorno ' + v); });
 const PORT = process.env.PORT || 10000;
 app.listen(PORT, '0.0.0.0', () => console.log('[SERVER] Multi-tenant In-Store operativo en puerto ' + PORT));
