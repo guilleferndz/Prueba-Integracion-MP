@@ -18,6 +18,7 @@ const BASE_URL = 'https://puntoelectrico.ar';
 const MP_REDIRECT_URI = BASE_URL + '/api/auth/callback';
 const MP_API = 'https://api.mercadopago.com';
 const STATE_SECRET = process.env.OAUTH_STATE_SECRET || process.env.MERCADO_PAGO_CLIENT_SECRET;
+const MP_WEBHOOK_SECRET = process.env.MP_WEBHOOK_SECRET;
 
 const ALFABETO_CODIGO = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODIGO_VIDA_MS = 10 * 60 * 1000;
@@ -63,6 +64,48 @@ app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'landing.
 // UTILIDADES
 // ==========================================
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+
+function validarFirmaWebhookMP(req) {
+  if (!MP_WEBHOOK_SECRET) {
+    // Si no configuraste el secret, no podés validar: se rechaza todo en producción.
+    // Dejamos un warning para que no pase desapercibido en logs.
+    console.error('[WEBHOOK] MP_WEBHOOK_SECRET no está configurado: se rechaza la notificación.');
+    return false;
+  }
+  const signatureHeader = req.headers['x-signature'];
+  const requestIdHeader = req.headers['x-request-id'];
+  if (!signatureHeader || !requestIdHeader) return false;
+
+  // Parsear "ts=...,v1=..."
+  const partes = {};
+  String(signatureHeader).split(',').forEach(function(p) {
+    const idx = p.indexOf('=');
+    if (idx > 0) partes[p.slice(0, idx).trim()] = p.slice(idx + 1).trim();
+  });
+  const ts = partes.ts;
+  const v1 = partes.v1;
+  if (!ts || !v1) return false;
+
+  // data.id desde query string; minúsculas si es alfanumérico
+  let dataId = req.query['data.id'] || req.query.id || '';
+  dataId = String(dataId).toLowerCase();
+
+  // Construir manifest solo con los pares presentes
+  const manifestParts = [];
+  if (dataId) manifestParts.push('id:' + dataId);
+  manifestParts.push('request-id:' + requestIdHeader);
+  manifestParts.push('ts:' + ts);
+  const manifest = manifestParts.join(';') + ';';
+
+  const esperado = crypto.createHmac('sha256', MP_WEBHOOK_SECRET)
+    .update(manifest).digest('hex');
+
+  try {
+    return crypto.timingSafeEqual(Buffer.from(esperado, 'utf8'), Buffer.from(v1, 'utf8'));
+  } catch (e) {
+    return false;
+  }
+}
 
 function hashesIguales(hashA, hashB) {
   if (!hashA || !hashB) return false;
@@ -700,7 +743,16 @@ res.status(500).json({ success: false, error: error.message });
 const pagosProcesados = new Set();
 const dormir = function(ms) { return new Promise(function(r) { setTimeout(r, ms); }); };
 app.post('/api/webhook', async (req, res) => {
+  // Validación de firma ANTES de responder 200 y ANTES de procesar.
+  if (!validarFirmaWebhookMP(req)) {
+    console.warn('[WEBHOOK] firma inválida. headers x-signature=' + (req.headers['x-signature'] || 'ausente') +
+                 ' x-request-id=' + (req.headers['x-request-id'] || 'ausente') +
+                 ' query.data.id=' + (req.query['data.id'] || 'ausente'));
+    return res.sendStatus(401);
+  }
+
   res.sendStatus(200);
+  // ... el resto de tu handler igual que ahora ...
 
   try {
     const body = req.body || {};
