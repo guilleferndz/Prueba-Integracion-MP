@@ -25,6 +25,17 @@ const MAX_INTENTOS_CODIGO = 5;
 const MONTO_POR_DEFECTO = 100;
 const TIEMPO_POR_DEFECTO = 5;
 
+// --- Despacho confiable, QR de 1 hora y reembolsos ---
+const ORDEN_VIGENCIA_ISO = 'PT1H';                       // vigencia de cada QR (orden de Mercado Pago)
+const ORDEN_VIGENCIA_MS = 60 * 60 * 1000;
+const VENTANA_DESPACHO_MS = 2 * 60 * 1000;               // un pago solo se despacha si tiene menos de 2 min
+const GRACIA_REEMBOLSO_MS = 5 * 60 * 1000;               // sin despachar pasada esta gracia -> reembolso
+const LATIDO_TOLERANCIA_MS = 90 * 1000;                  // equipo "caído" si no manda latido en 90 s
+const MAX_INTENTOS_REEMBOLSO = 5;
+const AUTO_REFUND = String(process.env.AUTO_REFUND || 'true').toLowerCase() !== 'false';
+const MONTO_MAXIMO = 100000;
+const TIEMPO_MAXIMO = 3600;                              // segundos; el firmware usa el mismo tope
+
 // ==========================================
 // CLIENTES DE INFRAESTRUCTURA (SUPABASE & PUSHER)
 // ==========================================
@@ -84,8 +95,9 @@ async function requireAuth(req, res, next) {
   next();
 }
 
-const BUILD = '2026-12-02-comisiones-v3';
+const BUILD = '2026-12-15-despacho-confiable-v1';
 const feePorOrden = {};   // orden -> comisión de servicio pedida al crear el QR
+const feePorOrdenTs = {}; // orden -> momento en que se registró (para limpiar memoria)
 console.log('[BOOT] build ' + BUILD);
 
 function emitirLog(usuarioId, origen, mensaje, deviceId) {
@@ -181,6 +193,239 @@ async function autenticarEquipo(deviceId, secreto) {
     .from('dispositivos').select('*').eq('device_id', deviceId).maybeSingle();
   if (!device || !hashesIguales(device.device_secret_hash, sha256(secreto || ''))) return null;
   return device;
+}
+
+// ==========================================
+// DESPACHO CONFIABLE: ÓRDENES ABIERTAS, LATIDOS Y REEMBOLSOS
+// ==========================================
+const ARRANQUE = Date.now();
+const latidos = new Map();               // device_id -> { en: ms, caido: bool, fuera: bool }
+const ultimoGuardadoLatido = new Map();  // device_id -> ms del último guardado en la base
+const colasPorClave = new Map();
+
+// Ejecuta tareas de una misma clave una detrás de otra (evita dos QR simultáneos del mismo equipo)
+function enCola(clave, tarea) {
+  const previa = colasPorClave.get(clave) || Promise.resolve();
+  const siguiente = previa.catch(function() {}).then(tarea);
+  colasPorClave.set(clave, siguiente);
+  siguiente.catch(function() {}).then(function() {
+    if (colasPorClave.get(clave) === siguiente) colasPorClave.delete(clave);
+  });
+  return siguiente;
+}
+
+async function mpPost(ruta, accessToken) {
+  const r = await fetch(MP_API + ruta, {
+    method: 'POST',
+    headers: {
+      'Authorization': 'Bearer ' + accessToken,
+      'Content-Type': 'application/json',
+      'X-Idempotency-Key': crypto.randomUUID()
+    },
+    signal: AbortSignal.timeout(10000)
+  });
+  const data = await r.json().catch(function() { return {}; });
+  return { ok: r.ok, status: r.status, data: data };
+}
+
+function detalleErrorMP(r) {
+  const d = r.data || {};
+  const e0 = d.errors && d.errors[0];
+  const txt = (e0 && ((e0.code || '') + ': ' + (e0.message || ''))) || d.message || JSON.stringify(d).slice(0, 160);
+  return 'HTTP ' + r.status + ' ' + txt;
+}
+
+// Cancela la orden QR abierta de un equipo (solo se puede si todavía está en "created")
+async function cancelarOrdenAbierta(deviceId, usuarioId, ordenId, motivo) {
+  if (!ordenId || !usuarioId) return;
+  try {
+    const token = await obtenerTokenMP(usuarioId);
+    const r = await mpPost('/v1/orders/' + encodeURIComponent(ordenId) + '/cancel', token);
+    if (r.ok) {
+      emitirLog(usuarioId, 'SERVER', 'QR anterior cancelado (' + motivo + ')', deviceId);
+    } else {
+      console.log('[QR] cancelar ' + ordenId + ' -> ' + detalleErrorMP(r));
+    }
+  } catch (e) {
+    console.error('[QR] error cancelando orden ' + ordenId + ':', e.message);
+  }
+}
+
+async function duenoDe(deviceId) {
+  const { data } = await supabase.from('dispositivos').select('usuario_id').eq('device_id', deviceId).maybeSingle();
+  return data ? data.usuario_id : null;
+}
+
+// Registra el latido del equipo (en memoria) y lo guarda en la base como mucho una vez por minuto
+function registrarLatido(device, fuera) {
+  const id = device.device_id;
+  const prev = latidos.get(id);
+  latidos.set(id, { en: Date.now(), caido: false, fuera: !!fuera });
+  if (prev && prev.caido) {
+    emitirLog(device.usuario_id, 'SERVER', 'El equipo volvió a comunicarse con el servidor', id);
+  }
+  if (fuera && !(prev && prev.fuera)) {
+    emitirLog(device.usuario_id, 'ERROR', 'El equipo informa FUERA DE SERVICIO (perdió conexión con el servicio de avisos). Se retira su QR.', id);
+  }
+  const cambios = {};
+  if (Date.now() - (ultimoGuardadoLatido.get(id) || 0) > 60 * 1000) {
+    cambios.ultimo_latido = new Date().toISOString();
+    ultimoGuardadoLatido.set(id, Date.now());
+  }
+  if (!device.usa_latido) cambios.usa_latido = true;
+  if (Object.keys(cambios).length) {
+    supabase.from('dispositivos').update(cambios).eq('device_id', id).then(function(r) {
+      if (r && r.error) console.error('[LATIDO] no se pudo guardar:', r.error.message);
+    });
+  }
+}
+
+// El equipo "reclama" el despacho de un pago: solo uno puede ganar (actualización atómica).
+// Si el reembolso automático toma el pago primero, el equipo no recibe nada y no hay doble efecto.
+async function reclamarDespacho(device) {
+  const desde = new Date(Date.now() - VENTANA_DESPACHO_MS).toISOString();
+  const { data: candidatos, error } = await supabase.from('pagos_procesados')
+    .select('order_id')
+    .eq('device_id', device.device_id).eq('estado', 'processed').eq('despacho_estado', 'pendiente')
+    .gt('pagado_en', desde).order('pagado_en', { ascending: true }).limit(3);
+  if (error) throw new Error(error.message);
+  for (const c of (candidatos || [])) {
+    const { data: ganado } = await supabase.from('pagos_procesados')
+      .update({ despacho_estado: 'confirmado', despacho_confirmado_en: new Date().toISOString() })
+      .eq('order_id', c.order_id).eq('despacho_estado', 'pendiente')
+      .select('order_id, tiempo_despacho');
+    if (ganado && ganado.length) {
+      const seg = Math.min(TIEMPO_MAXIMO, Math.max(1, Number(ganado[0].tiempo_despacho) || TIEMPO_POR_DEFECTO));
+      return { order_id: ganado[0].order_id, tiempo: seg };
+    }
+  }
+  return null;
+}
+
+async function marcarReembolsado(p, usuarioId) {
+  await supabase.from('pagos_procesados').update({
+    despacho_estado: 'reembolsado',
+    reembolsado_en: new Date().toISOString(),
+    reembolso_error: null
+  }).eq('order_id', p.order_id);
+  emitirLog(usuarioId, 'SERVER', 'Pago reembolsado automáticamente: $' + (p.monto_bruto != null ? p.monto_bruto : '?') + ' (orden ' + p.order_id + '). El equipo no pudo despachar a tiempo.', p.device_id);
+}
+
+async function ejecutarReembolso(p) {
+  const usuarioId = await duenoDe(p.device_id);
+  const intentosPrevios = Number(p.reembolso_intentos || 0);
+  const intento = intentosPrevios + 1;
+  const fallar = async function(motivo, definitivo) {
+    await supabase.from('pagos_procesados').update({
+      despacho_estado: 'reembolso_fallido',
+      reembolso_intentos: definitivo ? MAX_INTENTOS_REEMBOLSO : intento,
+      reembolso_ultimo_intento: new Date().toISOString(),
+      reembolso_error: String(motivo).slice(0, 300)
+    }).eq('order_id', p.order_id);
+    if (definitivo || intento >= MAX_INTENTOS_REEMBOLSO) {
+      emitirLog(usuarioId, 'ERROR', 'No se pudo reembolsar automáticamente la orden ' + p.order_id + ' ($' + (p.monto_bruto != null ? p.monto_bruto : '?') + '): ' + motivo + '. Devolvelo manualmente desde tu cuenta de Mercado Pago.', p.device_id);
+    } else {
+      console.error('[REEMBOLSO] intento ' + intento + ' fallido para ' + p.order_id + ': ' + motivo);
+    }
+  };
+  try {
+    if (!usuarioId) return await fallar('el equipo ya no está vinculado a una cuenta', true);
+    const token = await obtenerTokenMP(usuarioId);
+    // Si es un reintento, comprobar primero si Mercado Pago ya la reembolsó
+    const g = await fetch(MP_API + '/v1/orders/' + encodeURIComponent(p.order_id), {
+      headers: { 'Authorization': 'Bearer ' + token },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (g.ok) {
+      const o = await g.json().catch(function() { return {}; });
+      if (o.status === 'refunded') return await marcarReembolsado(p, usuarioId);
+    }
+    const r = await mpPost('/v1/orders/' + encodeURIComponent(p.order_id) + '/refund', token);
+    if (r.ok) return await marcarReembolsado(p, usuarioId);
+    await fallar(detalleErrorMP(r), false);
+  } catch (e) {
+    await fallar(e.message, false);
+  }
+}
+
+let reembolsando = false;
+async function procesarReembolsos() {
+  if (reembolsando) return;
+  reembolsando = true;
+  try {
+    const ahora = Date.now();
+    // 0) reembolsos que quedaron "en curso" por un reinicio del servidor: pasan a reintento
+    await supabase.from('pagos_procesados')
+      .update({ despacho_estado: 'reembolso_fallido' })
+      .eq('despacho_estado', 'reembolsando')
+      .lt('reembolso_ultimo_intento', new Date(ahora - 5 * 60 * 1000).toISOString());
+
+    // 1) pagos aprobados que nadie despachó dentro del período de gracia
+    const limite = new Date(ahora - GRACIA_REEMBOLSO_MS).toISOString();
+    const { data: sinDespachar, error } = await supabase.from('pagos_procesados')
+      .select('order_id, device_id, monto_bruto, reembolso_intentos')
+      .eq('estado', 'processed').eq('despacho_estado', 'pendiente').lt('pagado_en', limite).limit(20);
+    if (error) { console.error('[REEMBOLSO] consulta:', error.message); return; }
+    for (const p of (sinDespachar || [])) {
+      const nuevo = AUTO_REFUND ? 'reembolsando' : 'no_despachado';
+      const { data: tomado } = await supabase.from('pagos_procesados')
+        .update({ despacho_estado: nuevo, reembolso_ultimo_intento: new Date().toISOString() })
+        .eq('order_id', p.order_id).eq('despacho_estado', 'pendiente').select('order_id');
+      if (!tomado || !tomado.length) continue;   // el equipo lo reclamó primero
+      if (AUTO_REFUND) {
+        await ejecutarReembolso(p);
+      } else {
+        const usuarioId = await duenoDe(p.device_id);
+        emitirLog(usuarioId, 'ERROR', 'Pago SIN DESPACHAR: orden ' + p.order_id + ' ($' + (p.monto_bruto != null ? p.monto_bruto : '?') + '). El reembolso automático está desactivado: devolvelo desde tu cuenta de Mercado Pago.', p.device_id);
+      }
+    }
+
+    // 2) reintentos de reembolsos que fallaron
+    const { data: fallidos } = await supabase.from('pagos_procesados')
+      .select('order_id, device_id, monto_bruto, reembolso_intentos')
+      .eq('despacho_estado', 'reembolso_fallido')
+      .lt('reembolso_intentos', MAX_INTENTOS_REEMBOLSO)
+      .lt('reembolso_ultimo_intento', new Date(ahora - 2 * 60 * 1000).toISOString())
+      .limit(10);
+    for (const p of (fallidos || [])) {
+      const { data: tomado } = await supabase.from('pagos_procesados')
+        .update({ despacho_estado: 'reembolsando', reembolso_ultimo_intento: new Date().toISOString() })
+        .eq('order_id', p.order_id).eq('despacho_estado', 'reembolso_fallido').select('order_id');
+      if (tomado && tomado.length) await ejecutarReembolso(p);
+    }
+  } catch (e) {
+    console.error('[REEMBOLSO] error:', e.message);
+  } finally {
+    reembolsando = false;
+  }
+}
+
+// Detecta equipos que dejaron de mandar latidos: se cancela su QR para que nadie pague algo que no se despacha
+let vigilando = false;
+async function vigilarEquipos() {
+  if (vigilando || Date.now() - ARRANQUE < 60 * 1000) return;
+  vigilando = true;
+  try {
+    const { data: abiertos, error } = await supabase.from('dispositivos')
+      .select('device_id, usuario_id, orden_abierta_id, ultimo_latido')
+      .eq('usa_latido', true).not('orden_abierta_id', 'is', null).not('usuario_id', 'is', null);
+    if (error) { console.error('[VIGILANCIA]', error.message); return; }
+    for (const d of (abiertos || [])) {
+      const lat = latidos.get(d.device_id);
+      const ultimo = lat ? lat.en : (d.ultimo_latido ? Date.parse(d.ultimo_latido) : 0);
+      if (!ultimo || Date.now() - ultimo <= LATIDO_TOLERANCIA_MS) continue;
+      latidos.set(d.device_id, { en: ultimo, caido: true, fuera: true });
+      await supabase.from('dispositivos')
+        .update({ orden_abierta_id: null, fuera_de_servicio: true })
+        .eq('device_id', d.device_id).eq('orden_abierta_id', d.orden_abierta_id);
+      emitirLog(d.usuario_id, 'ERROR', 'El equipo dejó de comunicarse hace ' + Math.round((Date.now() - ultimo) / 1000) + ' s: se canceló su QR.' + (AUTO_REFUND ? ' Los pagos que queden sin despachar se reembolsan solos.' : ''), d.device_id);
+      cancelarOrdenAbierta(d.device_id, d.usuario_id, d.orden_abierta_id, 'el equipo dejó de comunicarse');
+    }
+  } catch (e) {
+    console.error('[VIGILANCIA] error:', e.message);
+  } finally {
+    vigilando = false;
+  }
 }
 
 // ==========================================
@@ -328,7 +573,11 @@ async function configurarSucursalYCajaMP(device, mpUserId, accessToken) {
 // ==========================================
 // ESP32: GENERACIÓN DE QR IN-STORE (/v1/orders)
 // ==========================================
-app.post('/paneldecontrol/api/crear-qr', async (req, res) => {
+app.post('/paneldecontrol/api/crear-qr', function(req, res) {
+  const clave = 'qr:' + String((req.body && req.body.deviceId) || '').slice(0, 40);
+  enCola(clave, function() { return crearQRHandler(req, res); });
+});
+async function crearQRHandler(req, res) {
   const { deviceId } = req.body;
   const secreto = req.headers['x-device-secret'];
 
@@ -376,6 +625,7 @@ app.post('/paneldecontrol/api/crear-qr', async (req, res) => {
         total_amount: montoStr,
         description: 'Vending Dispenser ' + deviceId,
         external_reference: deviceId,
+        expiration_time: ORDEN_VIGENCIA_ISO,
         config: { qr: { external_pos_id: device.external_pos_id, mode: 'dynamic' } },
         transactions: { payments: [{ amount: montoStr }] },
         items: [{
@@ -415,18 +665,35 @@ app.post('/paneldecontrol/api/crear-qr', async (req, res) => {
     const mpResponse = resultado.r;
     const mpData = resultado.data;
     if (!mpResponse.ok) throw new Error(mpData.message || 'Error al crear orden QR en MP');
-    if (feeAplicada && mpData.id) feePorOrden[mpData.id] = feeNum;
-res.json({
+    if (feeAplicada && mpData.id) {
+      feePorOrden[mpData.id] = feeNum;
+      feePorOrdenTs[mpData.id] = Date.now();
+    }
+
+    // Guardar la orden abierta de este equipo y cancelar la anterior: nunca hay dos QR cobrables a la vez
+    const ordenAnterior = device.orden_abierta_id;
+    const { error: ordErr } = await supabase.from('dispositivos').update({
+      orden_abierta_id: String(mpData.id),
+      orden_abierta_expira: new Date(Date.now() + ORDEN_VIGENCIA_MS).toISOString(),
+      fuera_de_servicio: false
+    }).eq('device_id', deviceId);
+    if (ordErr) console.error('[QR] no se pudo guardar la orden abierta:', ordErr.message);
+    if (ordenAnterior && ordenAnterior !== String(mpData.id)) {
+      await cancelarOrdenAbierta(deviceId, device.usuario_id, ordenAnterior, 'se generó uno nuevo');
+    }
+
+    res.json({
       success: true,
       qr_data: mpData.type_response.qr_data,
       monto: Number(device.monto),
-      tiempo: Number(device.tiempo || TIEMPO_POR_DEFECTO)
+      tiempo: Math.min(TIEMPO_MAXIMO, Number(device.tiempo || TIEMPO_POR_DEFECTO)),
+      vigencia_seg: ORDEN_VIGENCIA_MS / 1000
     });
 } catch (error) {
 console.error(error);
 res.status(500).json({ success: false, error: error.message });
 }
-});
+}
 // ==========================================
 // WEBHOOK DE MERCADO PAGO (ORDERS IN-STORE)
 // ==========================================
@@ -494,7 +761,7 @@ app.post('/api/webhook', async (req, res) => {
 
     const { data: device } = await supabase
       .from('dispositivos')
-      .select('device_id, usuario_id, tiempo')
+      .select('device_id, usuario_id, tiempo, usa_latido')
       .eq('device_id', deviceId)
       .single();
 
@@ -540,14 +807,30 @@ app.post('/api/webhook', async (req, res) => {
 
     if (aprobado || rechazado) {
       // Evitar procesar dos veces la misma orden (también tras reinicios del servidor)
-      const { error: insErr } = await supabase.from('pagos_procesados').insert({
+      // Momento real del pago (según Mercado Pago); nunca en el futuro
+      let pagadoEnMs = Date.parse(orderInfo.last_updated_date || orderInfo.created_date || '');
+      if (!Number.isFinite(pagadoEnMs) || pagadoEnMs > Date.now()) pagadoEnMs = Date.now();
+      // Equipos con firmware nuevo: el despacho queda "pendiente" hasta que el equipo lo reclame.
+      // Equipos con firmware viejo (nunca mandaron latido): se mantiene el aviso directo por Pusher.
+      const usaReclamo = Boolean(device.usa_latido);
+      const registro = {
         order_id: String(orderId),
         device_id: deviceId,
         estado: orderInfo.status,
         monto_bruto: montoBruto,
         monto_neto: montoNeto,
-        comision_servicio: comisionServicioMonto
-      });
+        comision_servicio: comisionServicioMonto,
+        despacho_estado: (aprobado && usaReclamo) ? 'pendiente' : 'no_aplica',
+        tiempo_despacho: aprobado ? Math.min(TIEMPO_MAXIMO, Math.max(1, Number(device.tiempo) || TIEMPO_POR_DEFECTO)) : null,
+        pagado_en: new Date(pagadoEnMs).toISOString()
+      };
+      let insErr = null;
+      for (let t = 0; t < 3; t++) {
+        const r = await supabase.from('pagos_procesados').insert(registro);
+        insErr = r.error;
+        if (!insErr || insErr.code === '23505') break;
+        await dormir(700);
+      }
       if (insErr && insErr.code === '23505') {
         console.log('[WEBHOOK] orden ' + orderId + ' ya procesada, se ignora');
         pagosProcesados.add(String(orderId));
@@ -556,15 +839,19 @@ app.post('/api/webhook', async (req, res) => {
       if (insErr) console.error('[WEBHOOK] no se pudo registrar en pagos_procesados:', insErr.message);
       pagosProcesados.add(String(orderId));
 
-      // Enviar métricas financieras en tiempo real al panel del usuario
-      await pusher.trigger('private-user-' + device.usuario_id, 'metrica-pago', {
-        device_id: deviceId,
-        aprobado: aprobado,
-        monto_bruto: montoBruto,
-        monto_neto: montoNeto,
-        porcentaje_comision: porcentajeComision,
-        estado: orderInfo.status
-      });
+      // Enviar métricas financieras en tiempo real al panel del usuario (si falla, no debe frenar el despacho)
+      try {
+        await pusher.trigger('private-user-' + device.usuario_id, 'metrica-pago', {
+          device_id: deviceId,
+          aprobado: aprobado,
+          monto_bruto: montoBruto,
+          monto_neto: montoNeto,
+          porcentaje_comision: porcentajeComision,
+          estado: orderInfo.status
+        });
+      } catch (e) {
+        console.error('[WEBHOOK] no se pudo enviar la métrica al panel:', e.message);
+      }
     }
 
     emitirLog(
@@ -575,19 +862,28 @@ app.post('/api/webhook', async (req, res) => {
     );
 
     if (aprobado) {
-      // No activar la salida por pagos viejos (p. ej. notificaciones reenviadas por Mercado Pago)
       const fechaOrden = Date.parse(orderInfo.last_updated_date || orderInfo.created_date || '');
-      const edadMin = Number.isFinite(fechaOrden) ? (Date.now() - fechaOrden) / 60000 : 0;
-      if (edadMin > 10) {
-        emitirLog(device.usuario_id, 'SERVER', 'Pago aprobado de hace ' + Math.round(edadMin) + ' min (orden ' + orderInfo.id + '): contabilizado, pero NO se activa la salida.', deviceId);
+      const edadMs = Number.isFinite(fechaOrden) ? Math.max(0, Date.now() - fechaOrden) : 0;
+      const tiempoActivacion = Math.min(TIEMPO_MAXIMO, Math.max(1, Number(device.tiempo) || TIEMPO_POR_DEFECTO));
+      const limiteMs = device.usa_latido ? VENTANA_DESPACHO_MS : 10 * 60 * 1000;
+      if (edadMs > limiteMs) {
+        // Pago viejo (p. ej. notificación reenviada tarde): no se activa la salida
+        emitirLog(device.usuario_id, 'SERVER', 'Pago aprobado de hace ' + Math.round(edadMs / 60000) + ' min (orden ' + orderInfo.id + '): contabilizado, pero NO se activa la salida.' + (device.usa_latido && AUTO_REFUND ? ' Se reembolsará automáticamente.' : ''), deviceId);
       } else {
-        const tiempoActivacion = device.tiempo || 5;
-        await pusher.trigger('device-' + deviceId, 'pago-aprobado', {
-          status: 'approved',
-          amount: montoBruto,
-          tiempo: tiempoActivacion
-        });
-        emitirLog(device.usuario_id, 'SERVER', 'Activación de ' + tiempoActivacion + 's enviada a ' + deviceId, deviceId);
+        // Aviso al equipo. El equipo confirma el despacho por HTTPS (latido/reclamo), así que si este aviso se pierde
+        // el pago sigue pendiente en la base y el equipo lo recupera solo en su próximo latido.
+        try {
+          await pusher.trigger('device-' + deviceId, 'pago-aprobado', {
+            status: 'approved',
+            amount: montoBruto,
+            tiempo: tiempoActivacion,
+            order_id: String(orderId)
+          });
+          emitirLog(device.usuario_id, 'SERVER', 'Aviso de pago enviado a ' + deviceId + ' (' + tiempoActivacion + ' s)', deviceId);
+        } catch (e) {
+          console.error('[WEBHOOK] Pusher falló:', e.message);
+          emitirLog(device.usuario_id, 'ERROR', 'No se pudo avisar al equipo por Pusher.' + (device.usa_latido ? ' Lo recuperará solo en su próximo latido (hasta 15 s).' : ' Equipo con firmware anterior: el pago podría no despacharse.'), deviceId);
+        }
       }
     }
   } catch (error) {
@@ -728,13 +1024,15 @@ app.get('/paneldecontrol/api/metricas/:deviceId', requireAuth, async (req, res) 
   const { data: reset } = await supabase.from('metricas_reinicio')
     .select('reiniciado_en').eq('usuario_id', req.user.id).eq('device_id', deviceId).maybeSingle();
   let query = supabase.from('pagos_procesados')
-    .select('estado,monto_bruto,monto_neto,comision_servicio,created_at')
+    .select('estado,monto_bruto,monto_neto,comision_servicio,created_at,despacho_estado')
     .eq('device_id', deviceId).order('created_at', { ascending: true });
   if (reset && reset.reiniciado_en) query = query.gt('created_at', reset.reiniciado_en);
   const { data: pagos, error } = await query;
   if (error) return res.status(500).json({ error: 'No se pudieron consultar los pagos: ' + error.message });
   const rows = pagos || [];
-  const aprobados = rows.filter(p => p.estado === 'processed');
+  const esReembolsado = p => p.despacho_estado === 'reembolsado' || p.despacho_estado === 'reembolsando';
+  const aprobados = rows.filter(p => p.estado === 'processed' && !esReembolsado(p));
+  const reembolsados = rows.filter(p => p.estado === 'processed' && esReembolsado(p));
   const rechazados = rows.filter(p => p.estado === 'failed' || p.estado === 'canceled');
   const netIncome = aprobados.reduce((sum, p) => sum + Number(p.monto_neto || 0), 0);
   const porcentajes = aprobados.map(p => Number(p.monto_bruto || 0) > 0
@@ -742,7 +1040,7 @@ app.get('/paneldecontrol/api/metricas/:deviceId', requireAuth, async (req, res) 
   const feeSum = porcentajes.reduce((sum, n) => sum + n, 0);
   res.json({ metricas: {
     totalOps: rows.length, netIncome: Number(netIncome.toFixed(2)),
-    approved: aprobados.length, rejected: rechazados.length,
+    approved: aprobados.length, rejected: rechazados.length, refunded: reembolsados.length,
     lastFeePercent: porcentajes.length ? porcentajes[porcentajes.length - 1] : 0,
     avgFeePercent: porcentajes.length ? Number((feeSum / porcentajes.length).toFixed(2)) : 0,
     feeSum: Number(feeSum.toFixed(2))
@@ -904,9 +1202,14 @@ res.json({ success: true });
 });
 app.post('/paneldecontrol/api/desvincular-dispositivo', requireAuth, async (req, res) => {
 const deviceId = String(req.body.deviceId || '').trim().toLowerCase();
+const { data: previo } = await supabase.from('dispositivos')
+.select('orden_abierta_id').eq('device_id', deviceId).eq('usuario_id', req.user.id).maybeSingle();
 const { data: actualizado, error } = await supabase
 .from('dispositivos')
 .update({
+orden_abierta_id: null,
+orden_abierta_expira: null,
+fuera_de_servicio: false,
 usuario_id: null,
 vinculado_en: null,
 codigo_vinculacion_hash: null,
@@ -927,15 +1230,20 @@ ubicacion_lng: null
 if (error || !actualizado || actualizado.length === 0) {
 return res.status(400).json({ error: 'No se pudo desvincular el equipo' });
 }
+if (previo && previo.orden_abierta_id) cancelarOrdenAbierta(deviceId, req.user.id, previo.orden_abierta_id, 'equipo desvinculado');
 emitirLog(req.user.id, 'PANEL', 'Equipo ' + deviceId + ' desvinculado de tu cuenta');
 res.json({ success: true });
 });
 app.post('/paneldecontrol/api/configurar-parametros', requireAuth, async (req, res) => {
-const { deviceId, monto, tiempo } = req.body;
+const { monto, tiempo } = req.body;
+const deviceId = String(req.body.deviceId || '').trim().toLowerCase();
 const montoNum = Number(monto);
-const tiempoNum = Number(tiempo);
+const tiempoNum = Math.round(Number(tiempo));
 if (!Number.isFinite(montoNum) || montoNum <= 0 || !Number.isFinite(tiempoNum) || tiempoNum <= 0) {
 return res.status(400).json({ error: 'Monto y tiempo deben ser números mayores a 0' });
+}
+if (montoNum > MONTO_MAXIMO || tiempoNum > TIEMPO_MAXIMO) {
+return res.status(400).json({ error: 'El monto máximo es $' + MONTO_MAXIMO + ' y el tiempo máximo es ' + TIEMPO_MAXIMO + ' segundos' });
 }
 const { data: usuario } = await supabase
 .from('usuarios').select('mp_access_token').eq('id', req.user.id).maybeSingle();
@@ -998,6 +1306,67 @@ const device = await autenticarEquipo(String(req.body.deviceId || ''), req.heade
 if (!device) return res.status(401).json({ error: 'Dispositivo no autorizado', code: 'NO_AUTORIZADO' });
 res.json({ success: true, vinculado: Boolean(device.usuario_id) });
 });
+// ==========================================
+// ESP32: LATIDO + RECLAMO DE DESPACHO
+// Cada ~15 s (y al instante cuando llega un aviso de pago) el equipo llama acá. El servidor:
+//  - registra que está vivo,
+//  - si el equipo dice que está fuera de servicio, cancela su QR abierto,
+//  - le entrega (una sola vez, de forma atómica) el pago pendiente de despacho, si hay uno de menos de 2 min,
+//  - le informa si su QR sigue siendo cobrable.
+// ==========================================
+app.post('/paneldecontrol/api/latido', async (req, res) => {
+  try {
+    const deviceId = String(req.body.deviceId || '');
+    const device = await autenticarEquipo(deviceId, req.headers['x-device-secret']);
+    if (!device) return res.status(401).json({ error: 'Dispositivo no autorizado', code: 'NO_AUTORIZADO' });
+    if (!device.usuario_id) return res.json({ success: true, vinculado: false, despacho: null, qr_vigente: false });
+
+    const fuera = req.body.fuera === true;
+    registrarLatido(device, fuera);
+
+    if (fuera && device.orden_abierta_id) {
+      const ordenId = device.orden_abierta_id;
+      supabase.from('dispositivos')
+        .update({ orden_abierta_id: null, fuera_de_servicio: true })
+        .eq('device_id', deviceId).eq('orden_abierta_id', ordenId)
+        .then(function() { return cancelarOrdenAbierta(deviceId, device.usuario_id, ordenId, 'el equipo está fuera de servicio'); });
+    } else if (fuera && !device.fuera_de_servicio) {
+      supabase.from('dispositivos').update({ fuera_de_servicio: true }).eq('device_id', deviceId).then(function() {});
+    }
+
+    const despacho = await reclamarDespacho(device);
+    if (despacho) {
+      emitirLog(device.usuario_id, 'SERVER', 'El equipo reclamó el despacho de la orden ' + despacho.order_id + ': activa ' + despacho.tiempo + ' s', deviceId);
+    }
+
+    const vigente = !fuera && !!device.orden_abierta_id && !!device.orden_abierta_expira &&
+      Date.parse(device.orden_abierta_expira) > Date.now() + 2 * 60 * 1000;
+    res.json({ success: true, vinculado: true, despacho: despacho, qr_vigente: Boolean(vigente) });
+  } catch (e) {
+    console.error('[LATIDO]', e.message);
+    res.status(500).json({ error: 'Error interno' });
+  }
+});
+
+// ==========================================
+// TAREAS PERIÓDICAS
+// ==========================================
+setInterval(vigilarEquipos, 20 * 1000);
+setInterval(procesarReembolsos, 30 * 1000);
+setInterval(function() {
+  // Limpieza de memoria: estructuras que crecían indefinidamente
+  const ahora = Date.now();
+  Object.keys(feePorOrdenTs).forEach(function(k) {
+    if (ahora - feePorOrdenTs[k] > 2 * 60 * 60 * 1000) { delete feePorOrden[k]; delete feePorOrdenTs[k]; }
+  });
+  intentos.forEach(function(lista, clave) {
+    const vivos = lista.filter(function(t) { return ahora - t < 10 * 60 * 1000; });
+    if (vivos.length) intentos.set(clave, vivos); else intentos.delete(clave);
+  });
+  if (pagosProcesados.size > 5000) pagosProcesados.clear();   // la base evita duplicados igual
+}, 10 * 60 * 1000);
+console.log('[BOOT] reembolso automático: ' + (AUTO_REFUND ? 'ACTIVADO' : 'desactivado (AUTO_REFUND=false)'));
+
 // ==========================================
 // INICIALIZACIÓN
 // ==========================================
