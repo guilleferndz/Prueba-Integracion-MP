@@ -1244,6 +1244,103 @@ app.post('/paneldecontrol/api/metricas/:deviceId/reiniciar', requireAuth, async 
   res.json({ success: true });
 });
 
+// ==========================================
+// HISTORIAL DE PAGOS POR EQUIPO (para el panel y el PDF)
+// ==========================================
+app.get('/paneldecontrol/api/historial/:deviceId', requireAuth, async (req, res) => {
+  const deviceId = String(req.params.deviceId || '').trim().toLowerCase();
+  const { data: device } = await supabase.from('dispositivos')
+    .select('device_id').eq('device_id', deviceId).eq('usuario_id', req.user.id).maybeSingle();
+  if (!device) return res.status(404).json({ error: 'Dispositivo no encontrado' });
+
+  // Rango: por defecto, del 1° del mes en curso a hoy (zona Argentina)
+  const ZONA_AR = 'America/Argentina/Buenos_Aires';
+  const hoyAR = new Date().toLocaleDateString('en-CA', { timeZone: ZONA_AR }); // YYYY-MM-DD
+  const primeroMes = hoyAR.slice(0, 8) + '01';
+  const desde = String(req.query.desde || primeroMes).slice(0, 10);
+  const hasta = String(req.query.hasta || hoyAR).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(desde) || !/^\d{4}-\d{2}-\d{2}$/.test(hasta)) {
+    return res.status(400).json({ error: 'Fechas inválidas (formato YYYY-MM-DD)' });
+  }
+  if (desde > hasta) return res.status(400).json({ error: 'La fecha "desde" no puede ser posterior a "hasta"' });
+
+  // Límites en UTC: desde 00:00 AR del día "desde" hasta 23:59:59 AR del día "hasta"
+  // Argentina es UTC-3 fijo, así que 00:00 AR = 03:00 UTC del mismo día.
+  const desdeUtc = new Date(desde + 'T03:00:00.000Z').toISOString();
+  const hastaUtc = new Date(hasta + 'T02:59:59.999Z');
+  hastaUtc.setUTCDate(hastaUtc.getUTCDate() + 1); // 23:59:59 AR del día "hasta" = 02:59:59 UTC del día siguiente
+  const hastaIso = hastaUtc.toISOString();
+
+  const { data: pagos, error } = await supabase.from('pagos_procesados')
+    .select('order_id, device_id, estado, monto_bruto, monto_neto, comision_servicio, despacho_estado, despacho_confirmado_en, reembolsado_en, reembolso_error, pagado_en, created_at, tiempo_despacho')
+    .eq('device_id', deviceId)
+    .gte('created_at', desdeUtc)
+    .lte('created_at', hastaIso)
+    .order('created_at', { ascending: false });
+  if (error) return res.status(500).json({ error: 'No se pudo consultar el historial: ' + error.message });
+
+  const rows = pagos || [];
+  const esReembolsado = (p) => p.despacho_estado === 'reembolsado' || p.despacho_estado === 'reembolsando';
+  const aprobados = rows.filter(p => p.estado === 'processed' && !esReembolsado(p));
+  const reembolsados = rows.filter(p => p.estado === 'processed' && esReembolsado(p));
+  const rechazados = rows.filter(p => p.estado === 'failed');
+
+  const total = {
+    aprobados: aprobados.length,
+    reembolsados: reembolsados.length,
+    rechazados: rechazados.length,
+    bruto: Number(aprobados.reduce((s, p) => s + Number(p.monto_bruto || 0), 0).toFixed(2)),
+    comision: Number(aprobados.reduce((s, p) => s + Number(p.comision_servicio || 0), 0).toFixed(2)),
+    neto: Number(aprobados.reduce((s, p) => s + Number(p.monto_neto || 0), 0).toFixed(2))
+  };
+
+  // Agrupar por día (zona Argentina) usando pagado_en (momento real del pago)
+  const porDia = {};
+  rows.forEach(p => {
+    const iso = p.pagado_en || p.created_at;
+    const dia = new Date(iso).toLocaleDateString('en-CA', { timeZone: ZONA_AR });
+    if (!porDia[dia]) porDia[dia] = { fecha: dia, aprobados: 0, reembolsados: 0, rechazados: 0, bruto: 0, comision: 0, neto: 0 };
+    const d = porDia[dia];
+    if (p.estado === 'processed' && !esReembolsado(p)) {
+      d.aprobados++;
+      d.bruto += Number(p.monto_bruto || 0);
+      d.comision += Number(p.comision_servicio || 0);
+      d.neto += Number(p.monto_neto || 0);
+    } else if (p.estado === 'processed' && esReembolsado(p)) {
+      d.reembolsados++;
+    } else if (p.estado === 'failed') {
+      d.rechazados++;
+    }
+  });
+  const dias = Object.values(porDia).map(d => ({
+    fecha: d.fecha,
+    aprobados: d.aprobados,
+    reembolsados: d.reembolsados,
+    rechazados: d.rechazados,
+    bruto: Number(d.bruto.toFixed(2)),
+    comision: Number(d.comision.toFixed(2)),
+    neto: Number(d.neto.toFixed(2))
+  })).sort((a, b) => (a.fecha < b.fecha ? 1 : -1)); // más reciente primero
+
+  // Pagos: los 300 más recientes (los totales incluyen todos)
+  const LIMITE = 300;
+  const truncado = rows.length > LIMITE;
+  const pagosOut = rows.slice(0, LIMITE).map(p => ({
+    order_id: p.order_id,
+    created_at: p.created_at,
+    pagado_en: p.pagado_en,
+    monto_bruto: p.monto_bruto,
+    monto_neto: p.monto_neto,
+    comision_servicio: p.comision_servicio,
+    estado: p.estado,
+    despacho_estado: p.despacho_estado,
+    reembolso_error: p.reembolso_error,
+    device_id: p.device_id
+  }));
+
+  res.json({ total, dias, pagos: pagosOut, truncado, desde, hasta });
+});
+
 app.post('/paneldecontrol/api/pusher-auth', requireAuth, (req, res) => {
 const { socket_id, channel_name } = req.body;
 if (channel_name !== 'private-user-' + req.user.id) {
