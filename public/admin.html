@@ -7,24 +7,29 @@
   <link rel="icon" href="data:,">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js"></script>
 </head>
 <body class="bg-gray-900 text-gray-100 font-sans min-h-screen">
   <div class="container mx-auto p-6 max-w-6xl">
 
     <header class="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-700 pb-4 mb-6 gap-3">
       <div>
-        <h1 class="text-2xl font-bold text-yellow-400">⚡ Administración <span class="text-sm font-normal text-gray-400">| Comisiones por equipo</span></h1>
+        <h1 class="text-2xl font-bold text-yellow-400">⚡ Administración <span class="text-sm font-normal text-gray-400">| Comisiones y estado de equipos</span></h1>
         <p id="admin-email" class="text-xs text-gray-400 font-mono mt-1"></p>
       </div>
-      <a href="/paneldecontrol" class="text-xs px-3 py-1 bg-gray-800 hover:bg-gray-700 border border-gray-600 rounded-full text-gray-300 transition">← Panel de control</a>
+      <div class="flex items-center gap-2">
+        <button id="btn-refrescar" type="button" class="text-xs px-3 py-1 bg-gray-800 hover:bg-gray-700 border border-gray-600 rounded-full text-gray-300 transition">↻ Actualizar estados</button>
+        <a href="/paneldecontrol" class="text-xs px-3 py-1 bg-gray-800 hover:bg-gray-700 border border-gray-600 rounded-full text-gray-300 transition">← Panel de control</a>
+      </div>
     </header>
 
     <div id="mensaje" class="hidden mb-4 p-3 rounded-lg text-sm"></div>
 
-    <div id="contenido" class="hidden">
-      <div class="bg-gray-800 border border-gray-700 rounded-lg p-4 mb-4 text-xs text-gray-400">
+    <div id="contenido" class="hidden space-y-6">
+      <div class="bg-gray-800 border border-gray-700 rounded-lg p-4 text-xs text-gray-400">
         La comisión es un porcentaje del monto de cada pago. Mercado Pago la descuenta al dueño del equipo y la acredita en la cuenta de tu aplicación.
-        Se aplica a los QR que se generen desde que guardás el cambio (el equipo pide un QR nuevo automáticamente).
+        El estado en vivo se calcula con el latido del equipo (tolerancia de 90 s).
       </div>
 
       <div class="bg-gray-800 border border-gray-700 rounded-lg overflow-x-auto">
@@ -32,19 +37,55 @@
           <thead class="text-[11px] uppercase text-gray-400 border-b border-gray-700">
             <tr>
               <th class="text-left p-3">Equipo</th>
+              <th class="text-center p-3">Estado</th>
               <th class="text-left p-3">Dueño</th>
               <th class="text-left p-3">Ubicación</th>
               <th class="text-right p-3">Monto</th>
               <th class="text-right p-3">Tiempo</th>
-              <th class="text-center p-3">Mercado Pago</th>
+              <th class="text-center p-3">MP</th>
               <th class="text-center p-3">Comisión %</th>
-              <th class="p-3"></th>
+              <th class="text-right p-3">Acciones</th>
             </tr>
           </thead>
           <tbody id="tabla-equipos"></tbody>
         </table>
       </div>
-      <p id="resumen" class="text-xs text-gray-500 mt-3"></p>
+      <p id="resumen" class="text-xs text-gray-500"></p>
+
+      <!-- HISTORIAL Y EXPORTACIÓN PDF -->
+      <section id="panel-historial" class="hidden bg-gray-800 border border-gray-700 rounded-lg p-4 space-y-4">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-gray-700 pb-3">
+          <div>
+            <h2 class="text-base font-bold text-yellow-400">Historial de pagos · <span id="hist-equipo" class="font-mono"></span></h2>
+            <p id="hist-meta" class="text-xs text-gray-400"></p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="date" id="hist-desde" class="bg-gray-900 border border-gray-600 rounded px-2 py-1 text-xs text-white">
+            <span class="text-xs text-gray-500">a</span>
+            <input type="date" id="hist-hasta" class="bg-gray-900 border border-gray-600 rounded px-2 py-1 text-xs text-white">
+            <button id="btn-hist-consultar" type="button" class="text-xs px-3 py-1 bg-gray-700 hover:bg-gray-600 rounded font-semibold">Consultar</button>
+            <button id="btn-hist-pdf" type="button" class="text-xs px-3 py-1 bg-yellow-500 hover:bg-yellow-400 text-gray-950 rounded font-bold">Exportar PDF</button>
+          </div>
+        </div>
+
+        <div id="hist-resumen" class="grid grid-cols-2 md:grid-cols-5 gap-3"></div>
+
+        <div class="overflow-x-auto max-h-[360px] overflow-y-auto">
+          <table class="w-full text-xs">
+            <thead class="text-[10px] uppercase text-gray-400 border-b border-gray-700 sticky top-0 bg-gray-800">
+              <tr>
+                <th class="text-left p-2">Fecha y hora</th>
+                <th class="text-left p-2">Orden</th>
+                <th class="text-right p-2">Bruto</th>
+                <th class="text-right p-2">Comisión</th>
+                <th class="text-right p-2">Neto</th>
+                <th class="text-left p-2">Estado</th>
+              </tr>
+            </thead>
+            <tbody id="hist-pagos"></tbody>
+          </table>
+        </div>
+      </section>
     </div>
   </div>
 
@@ -53,13 +94,23 @@ const SUPABASE_URL = 'https://jgcjouqxopayronpayvs.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_lDbFZ8TE2dcWawH3MeK9Mw_kSD8IeaU';
 const _supabase = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 let jwt = null;
+let equipoHistorialActivo = null;
+let ultimoHistorialAdmin = null;
 
 function esc(t) {
   return String(t == null ? '' : t)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
-
+function fmtMonto(n) {
+  return '$' + Number(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function fechaAR(diasAtras) {
+  return new Date(Date.now() - diasAtras * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+}
+function fmtFechaHora(iso) {
+  return new Date(iso).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+}
 function mostrarMensaje(texto, tipo) {
   const el = document.getElementById('mensaje');
   el.className = 'mb-4 p-3 rounded-lg text-sm ' + (tipo === 'ok'
@@ -68,7 +119,6 @@ function mostrarMensaje(texto, tipo) {
   el.textContent = texto;
   if (tipo === 'ok') setTimeout(function() { el.className = 'hidden'; }, 3000);
 }
-
 async function api(ruta, opciones) {
   const res = await fetch(ruta, Object.assign({}, opciones, {
     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + jwt }
@@ -77,7 +127,14 @@ async function api(ruta, opciones) {
   if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
   return data;
 }
-
+function badgeEstado(st) {
+  const info = (st && st.estado) || 'sin_vincular';
+  const seg = st && st.seg_sin_latido != null ? ' (' + st.seg_sin_latido + 's)' : '';
+  if (info === 'activo') return '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-green-900/70 text-green-300 border border-green-700">● Activo' + esc(seg) + '</span>';
+  if (info === 'fuera_de_servicio') return '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-yellow-900/70 text-yellow-300 border border-yellow-700">▲ Fuera de servicio</span>';
+  if (info === 'caido') return '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-900/70 text-red-300 border border-red-700">● Caído' + esc(seg) + '</span>';
+  return '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-gray-700 text-gray-300">Sin vincular</span>';
+}
 function dibujarTabla(lista) {
   const tbody = document.getElementById('tabla-equipos');
   tbody.innerHTML = '';
@@ -87,24 +144,110 @@ function dibujarTabla(lista) {
     tr.setAttribute('data-device', d.device_id);
     tr.innerHTML =
       '<td class="p-3 font-mono text-yellow-400 text-xs">' + esc(d.device_id) + '</td>' +
+      '<td class="p-3 text-center whitespace-nowrap">' + badgeEstado(d.estado_equipo) + '</td>' +
       '<td class="p-3 text-xs ' + (d.email ? 'text-gray-200' : 'text-gray-500 italic') + '">' + esc(d.email || 'Sin vincular') + '</td>' +
-      '<td class="p-3 text-xs text-gray-400 max-w-[220px] truncate">' + esc(d.ubicacion_direccion || '—') + '</td>' +
+      '<td class="p-3 text-xs text-gray-400 max-w-[200px] truncate">' + esc(d.ubicacion_direccion || '—') + '</td>' +
       '<td class="p-3 text-right font-mono text-xs">' + (d.monto != null ? '$' + esc(d.monto) : '—') + '</td>' +
       '<td class="p-3 text-right font-mono text-xs">' + (d.tiempo != null ? esc(d.tiempo) + ' s' : '—') + '</td>' +
-      '<td class="p-3 text-center text-xs">' + (d.mp_vinculado ? '<span class="text-green-400">✓ Vinculado</span>' : '<span class="text-gray-500">—</span>') + '</td>' +
-      '<td class="p-3 text-center"><input type="number" min="0" max="99.99" step="0.01" class="input-comision bg-gray-900 border border-gray-600 rounded px-2 py-1 w-24 text-right text-xs font-mono text-white focus:outline-none focus:border-yellow-500" value="' + esc(d.comision_servicio != null ? d.comision_servicio : 0) + '"></td>' +
-      '<td class="p-3 text-right"><button class="btn-guardar px-3 py-1 bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold rounded text-xs transition">Guardar</button></td>';
+      '<td class="p-3 text-center text-xs">' + (d.mp_vinculado ? '<span class="text-green-400">✓</span>' : '<span class="text-gray-500">—</span>') + '</td>' +
+      '<td class="p-3 text-center"><input type="number" min="0" max="99.99" step="0.01" class="input-comision bg-gray-900 border border-gray-600 rounded px-2 py-1 w-20 text-right text-xs font-mono text-white focus:outline-none focus:border-yellow-500" value="' + esc(d.comision_servicio != null ? d.comision_servicio : 0) + '"></td>' +
+      '<td class="p-3 text-right whitespace-nowrap space-x-1">' +
+        '<button type="button" class="btn-historial px-2.5 py-1 bg-gray-700 hover:bg-gray-600 text-gray-100 rounded text-xs transition">Historial</button>' +
+        '<button type="button" class="btn-guardar px-3 py-1 bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold rounded text-xs transition">Guardar</button>' +
+      '</td>';
     tbody.appendChild(tr);
   });
+  const activos = lista.filter(function(d) { return d.estado_equipo && d.estado_equipo.estado === 'activo'; }).length;
   const conCom = lista.filter(function(d) { return Number(d.comision_servicio) > 0; }).length;
-  document.getElementById('resumen').textContent = lista.length + ' equipo(s) · ' + conCom + ' con comisión configurada';
+  document.getElementById('resumen').textContent = lista.length + ' equipo(s) · ' + activos + ' activo(s) · ' + conCom + ' con comisión configurada';
+}
+async function cargarEquipos() {
+  const r = await api('/admin/api/dispositivos');
+  document.getElementById('contenido').classList.remove('hidden');
+  dibujarTabla(r.dispositivos || []);
+}
+async function cargarHistorialAdmin(deviceId) {
+  if (!deviceId) return;
+  equipoHistorialActivo = deviceId;
+  const inDesde = document.getElementById('hist-desde');
+  const inHasta = document.getElementById('hist-hasta');
+  if (!inDesde.value) inDesde.value = fechaAR(29);
+  if (!inHasta.value) inHasta.value = fechaAR(0);
+  const data = await api('/admin/api/historial/' + encodeURIComponent(deviceId) +
+    '?desde=' + encodeURIComponent(inDesde.value) + '&hasta=' + encodeURIComponent(inHasta.value));
+  ultimoHistorialAdmin = data;
+  const panel = document.getElementById('panel-historial');
+  panel.classList.remove('hidden');
+  document.getElementById('hist-equipo').textContent = deviceId;
+  document.getElementById('hist-meta').textContent =
+    'Dueño: ' + (data.dueno_email || 'Sin vincular') +
+    ' · Ubicación: ' + (data.ubicacion || '—') +
+    ' · Estado: ' + ((data.estado_equipo && data.estado_equipo.etiqueta) || '—');
+
+  const t = data.total || {};
+  const card = function(lbl, val, cls) {
+    return '<div class="bg-gray-900 border border-gray-700 rounded p-3"><p class="text-[10px] uppercase text-gray-500">' + lbl + '</p><p class="text-base font-bold font-mono ' + cls + '">' + val + '</p></div>';
+  };
+  document.getElementById('hist-resumen').innerHTML =
+    card('Aprobados', esc(t.aprobados || 0), 'text-green-400') +
+    card('Reembolsados', esc(t.reembolsados || 0), 'text-blue-400') +
+    card('Rechazados', esc(t.rechazados || 0), 'text-red-400') +
+    card('Bruto', esc(fmtMonto(t.bruto)), 'text-gray-100') +
+    card('Comisión', esc(fmtMonto(t.comision)), 'text-yellow-400');
+
+  const pagos = data.pagos || [];
+  document.getElementById('hist-pagos').innerHTML = pagos.length ? pagos.map(function(p) {
+    return '<tr class="border-b border-gray-700/60">' +
+      '<td class="p-2 font-mono whitespace-nowrap">' + esc(fmtFechaHora(p.created_at)) + '</td>' +
+      '<td class="p-2 font-mono text-gray-300">' + esc(p.order_id) + '</td>' +
+      '<td class="p-2 text-right font-mono">' + esc(fmtMonto(p.monto_bruto)) + '</td>' +
+      '<td class="p-2 text-right font-mono text-yellow-400">' + esc(fmtMonto(p.comision_servicio)) + '</td>' +
+      '<td class="p-2 text-right font-mono text-green-400">' + esc(fmtMonto(p.monto_neto)) + '</td>' +
+      '<td class="p-2">' + esc(p.despacho_estado || p.estado) + '</td></tr>';
+  }).join('') : '<tr><td colspan="6" class="p-3 text-center text-gray-500 italic">Sin pagos en el rango elegido</td></tr>';
+}
+function exportarPDFAdmin() {
+  if (!ultimoHistorialAdmin || !window.jspdf || !window.jspdf.jsPDF) {
+    return mostrarMensaje('Primero consultá el historial de un equipo.', 'error');
+  }
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+  const d = ultimoHistorialAdmin;
+  doc.setFontSize(15);
+  doc.text('Historial de pagos (Admin) - ' + d.device_id, 14, 16);
+  doc.setFontSize(9);
+  doc.text('Dueño: ' + (d.dueno_email || 'Sin vincular') + ' | Estado: ' + ((d.estado_equipo && d.estado_equipo.etiqueta) || '—'), 14, 22);
+  doc.text('Rango: ' + d.desde + ' a ' + d.hasta + ' | Generado: ' + new Date().toLocaleString('es-AR'), 14, 27);
+  const t = d.total || {};
+  doc.text('Aprobados: ' + (t.aprobados || 0) + ' | Bruto: ' + fmtMonto(t.bruto) + ' | Comisión: ' + fmtMonto(t.comision) + ' | Neto: ' + fmtMonto(t.neto), 14, 33);
+
+  const body = (d.pagos || []).map(function(p) {
+    return [fmtFechaHora(p.created_at), p.order_id, fmtMonto(p.monto_bruto), fmtMonto(p.comision_servicio), fmtMonto(p.monto_neto), p.despacho_estado || p.estado];
+  });
+  if (typeof doc.autoTable === 'function') {
+    doc.autoTable({
+      startY: 38,
+      head: [['Fecha y hora', 'Orden', 'Bruto', 'Comisión', 'Neto', 'Estado']],
+      body: body,
+      styles: { fontSize: 8 }
+    });
+  }
+  doc.save('admin-historial-' + d.device_id + '-' + d.desde + '_a_' + d.hasta + '.pdf');
 }
 
 document.getElementById('tabla-equipos').addEventListener('click', async function(e) {
+  const fila = e.target.closest('tr');
+  if (!fila) return;
+  const deviceId = fila.getAttribute('data-device');
+
+  const btnHist = e.target.closest('.btn-historial');
+  if (btnHist) {
+    try { await cargarHistorialAdmin(deviceId); } catch (err) { mostrarMensaje(err.message, 'error'); }
+    return;
+  }
+
   const btn = e.target.closest('.btn-guardar');
   if (!btn) return;
-  const fila = btn.closest('tr');
-  const deviceId = fila.getAttribute('data-device');
   const valor = fila.querySelector('.input-comision').value;
   btn.disabled = true;
   btn.textContent = '...';
@@ -122,6 +265,10 @@ document.getElementById('tabla-equipos').addEventListener('click', async functio
   btn.textContent = 'Guardar';
 });
 
+document.getElementById('btn-refrescar').onclick = function() { cargarEquipos().catch(function(e) { mostrarMensaje(e.message, 'error'); }); };
+document.getElementById('btn-hist-consultar').onclick = function() { cargarHistorialAdmin(equipoHistorialActivo).catch(function(e) { mostrarMensaje(e.message, 'error'); }); };
+document.getElementById('btn-hist-pdf').onclick = exportarPDFAdmin;
+
 async function iniciar() {
   const { data } = await _supabase.auth.getSession();
   if (!data.session) {
@@ -131,9 +278,8 @@ async function iniciar() {
   jwt = data.session.access_token;
   document.getElementById('admin-email').textContent = data.session.user.email;
   try {
-    const r = await api('/admin/api/dispositivos');
-    document.getElementById('contenido').classList.remove('hidden');
-    dibujarTabla(r.dispositivos || []);
+    await cargarEquipos();
+    setInterval(function() { if (jwt) cargarEquipos().catch(function() {}); }, 20000);
   } catch (err) {
     mostrarMensaje(err.message, 'error');
   }
