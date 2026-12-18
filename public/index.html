@@ -899,7 +899,7 @@ document.getElementById('new-device-id').value = v.id || '';
 document.getElementById('new-device-code').value = v.codigo || '';
 mostrarBanner('Datos del equipo cargados desde el QR. Marcá su ubicación en el mapa y tocá "Vincular terminal".', 'ok');
 } catch (e) {}
-}
+
 // ---------- WEBSOCKET (PUSHER): EVENTOS Y MÉTRICAS ----------
 function iniciarPusher() {
 if (pusherIniciado) return;
