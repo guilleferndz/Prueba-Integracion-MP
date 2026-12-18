@@ -10,6 +10,8 @@
   <script src="https://js.pusher.com/8.2.0/pusher.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js"></script>
 </head>
 <body class="bg-gray-900 text-gray-100 font-sans min-h-screen">
 
@@ -159,6 +161,7 @@
               <span class="text-gray-500 text-xs">a</span>
               <input type="date" id="hist-hasta" class="bg-gray-900 border border-gray-600 rounded px-2 py-1 text-xs text-white">
               <button type="button" id="btn-hist-consultar" class="text-[11px] px-3 py-1 bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-bold rounded transition">Consultar</button>
+              <button type="button" id="btn-hist-pdf" class="text-[11px] px-3 py-1 bg-gray-700 hover:bg-gray-600 border border-gray-500 text-white font-semibold rounded transition">Exportar PDF</button>
             </div>
           </div>
           <div id="hist-alerta" class="hidden mb-3 p-3 rounded-lg text-xs bg-red-900/50 border border-red-700 text-red-300"></div>
@@ -186,7 +189,7 @@
               <thead class="text-[10px] uppercase text-gray-400 border-b border-gray-700 sticky top-0 bg-gray-800">
                 <tr>
                   <th class="text-left p-2">Fecha y hora</th>
-                  <th class="text-left p-2">Orden</th>
+                  <th class="text-left p-2">Equipo / ID</th>
                   <th class="text-right p-2">Monto</th>
                   <th class="text-left p-2">Estado</th>
                   <th class="p-2"></th>
@@ -232,654 +235,736 @@ let ciudadesAlternativas = [];
 let ciudadesValidas = [];
 let selectedLat = -26.9961;
 let selectedLng = -54.4822;
+let ultimoHistorial = null;
+
 function esc(valor) {
-return String(valor == null ? '' : valor)
-.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  return String(valor == null ? '' : valor)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 function authMsg(texto, ok) {
-const el = document.getElementById('auth-msg');
-el.textContent = texto;
-el.className = 'text-xs text-center min-h-[1rem] ' + (ok ? 'text-green-400' : 'text-red-400');
+  const el = document.getElementById('auth-msg');
+  el.textContent = texto;
+  el.className = 'text-xs text-center min-h-[1rem] ' + (ok ? 'text-green-400' : 'text-red-400');
 }
 function mostrarBanner(texto, tipo) {
-const b = document.getElementById('banner');
-b.textContent = texto;
-b.className = 'mb-6 p-3 rounded-lg text-sm ' +
-(tipo === 'ok' ? 'bg-green-900 text-green-200 border border-green-700' : 'bg-red-900 text-red-200 border border-red-700');
+  const b = document.getElementById('banner');
+  b.textContent = texto;
+  b.className = 'mb-6 p-3 rounded-lg text-sm ' +
+    (tipo === 'ok' ? 'bg-green-900 text-green-200 border border-green-700' : 'bg-red-900 text-red-200 border border-red-700');
 }
+
 // ---------- MAPA INTERACTIVO (LEAFLET + NOMINATIM) ----------
 function inicializarMapa() {
-if (typeof L === 'undefined') return;
-if (mapaLeaflet) {
-setTimeout(function() { mapaLeaflet.invalidateSize(); }, 250);
-return;
-}
-mapaLeaflet = L.map('mapa-ubicacion').setView([selectedLat, selectedLng], 14);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-attribution: '© OpenStreetMap'
-}).addTo(mapaLeaflet);
-marcadorUbicacion = L.marker([selectedLat, selectedLng], { draggable: true }).addTo(mapaLeaflet);
-function actualizarPosicion(lat, lng) {
-selectedLat = Number(lat.toFixed(6));
-selectedLng = Number(lng.toFixed(6));
-document.getElementById('coords-display').textContent = 'Lat: ' + selectedLat + ' | Lng: ' + selectedLng;
-obtenerDireccionDesdeCoords(selectedLat, selectedLng);
-}
-marcadorUbicacion.on('dragend', function(e) {
-const pos = e.target.getLatLng();
-actualizarPosicion(pos.lat, pos.lng);
-});
-mapaLeaflet.on('click', function(e) {
-marcadorUbicacion.setLatLng(e.latlng);
-actualizarPosicion(e.latlng.lat, e.latlng.lng);
-});
-actualizarPosicion(selectedLat, selectedLng);
-setTimeout(function() { mapaLeaflet.invalidateSize(); }, 300);
+  if (typeof L === 'undefined') return;
+  if (mapaLeaflet) {
+    setTimeout(function() { mapaLeaflet.invalidateSize(); }, 250);
+    return;
+  }
+  mapaLeaflet = L.map('mapa-ubicacion').setView([selectedLat, selectedLng], 14);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap'
+  }).addTo(mapaLeaflet);
+  marcadorUbicacion = L.marker([selectedLat, selectedLng], { draggable: true }).addTo(mapaLeaflet);
+  function actualizarPosicion(lat, lng) {
+    selectedLat = Number(lat.toFixed(6));
+    selectedLng = Number(lng.toFixed(6));
+    document.getElementById('coords-display').textContent = 'Lat: ' + selectedLat + ' | Lng: ' + selectedLng;
+    obtenerDireccionDesdeCoords(selectedLat, selectedLng);
+  }
+  marcadorUbicacion.on('dragend', function(e) {
+    const pos = e.target.getLatLng();
+    actualizarPosicion(pos.lat, pos.lng);
+  });
+  mapaLeaflet.on('click', function(e) {
+    marcadorUbicacion.setLatLng(e.latlng);
+    actualizarPosicion(e.latlng.lat, e.latlng.lng);
+  });
+  actualizarPosicion(selectedLat, selectedLng);
+  setTimeout(function() { mapaLeaflet.invalidateSize(); }, 300);
 }
 function sinAcentos(t) {
-return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 }
 function actualizarHintCiudad(mensajeExtra) {
-const hint = document.getElementById('ciudad-hint');
-const ciudad = document.getElementById('new-device-city').value;
-if (!ciudadesValidas.length) {
-hint.className = 'text-[10px] text-gray-500';
-hint.textContent = 'No se pudo cargar la lista de ciudades; se probará con lo que escribas.';
-return;
-}
-const ok = ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(ciudad); });
-hint.className = 'text-[10px] ' + (ok ? 'text-green-400' : 'text-yellow-400');
-hint.textContent = (ok ? '✓ Ciudad válida para Mercado Pago.' : '⚠ "' + ciudad + '" no figura en la lista de Mercado Pago: elegí la localidad más cercana del desplegable.') + (mensajeExtra ? ' ' + mensajeExtra : '');
+  const hint = document.getElementById('ciudad-hint');
+  const ciudad = document.getElementById('new-device-city').value;
+  if (!ciudadesValidas.length) {
+    hint.className = 'text-[10px] text-gray-500';
+    hint.textContent = 'No se pudo cargar la lista de ciudades; se probará con lo que escribas.';
+    return;
+  }
+  const ok = ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(ciudad); });
+  hint.className = 'text-[10px] ' + (ok ? 'text-green-400' : 'text-yellow-400');
+  hint.textContent = (ok ? '✓ Ciudad válida para Mercado Pago.' : '⚠ "' + ciudad + '" no figura en la lista de Mercado Pago: elegí la localidad más cercana del desplegable.') + (mensajeExtra ? ' ' + mensajeExtra : '');
 }
 async function cargarCiudades(provincia) {
-const dl = document.getElementById('lista-ciudades');
-ciudadesValidas = [];
-dl.innerHTML = '';
-if (!provincia || !sessionJWT) return actualizarHintCiudad();
-try {
-const res = await fetch('/paneldecontrol/api/ciudades?provincia=' + encodeURIComponent(provincia), {
-headers: { 'Authorization': 'Bearer ' + sessionJWT }
-});
-const data = await res.json();
-ciudadesValidas = data.ciudades || [];
-} catch (e) {
-ciudadesValidas = [];
-}
-ciudadesValidas.forEach(function(c) {
-const o = document.createElement('option');
-o.value = c;
-dl.appendChild(o);
-});
-// Si la ciudad detectada no está en la lista, probar con las alternativas de OpenStreetMap
-const inputCity = document.getElementById('new-device-city');
-let extra = '';
-if (ciudadesValidas.length && !ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(inputCity.value); })) {
-const alt = ciudadesAlternativas.find(function(a) { return ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(a); }); });
-if (alt) {
-const hit = ciudadesValidas.find(function(c) { return sinAcentos(c) === sinAcentos(alt); });
-extra = '(Ajustada automáticamente desde "' + inputCity.value + '")';
-inputCity.value = hit;
-}
-}
-actualizarHintCiudad(extra);
+  const dl = document.getElementById('lista-ciudades');
+  ciudadesValidas = [];
+  dl.innerHTML = '';
+  if (!provincia || !sessionJWT) return actualizarHintCiudad();
+  try {
+    const res = await fetch('/paneldecontrol/api/ciudades?provincia=' + encodeURIComponent(provincia), {
+      headers: { 'Authorization': 'Bearer ' + sessionJWT }
+    });
+    const data = await res.json();
+    ciudadesValidas = data.ciudades || [];
+  } catch (e) {
+    ciudadesValidas = [];
+  }
+  ciudadesValidas.forEach(function(c) {
+    const o = document.createElement('option');
+    o.value = c;
+    dl.appendChild(o);
+  });
+  const inputCity = document.getElementById('new-device-city');
+  let extra = '';
+  if (ciudadesValidas.length && !ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(inputCity.value); })) {
+    const alt = ciudadesAlternativas.find(function(a) { return ciudadesValidas.some(function(c) { return sinAcentos(c) === sinAcentos(a); }); });
+    if (alt) {
+      const hit = ciudadesValidas.find(function(c) { return sinAcentos(c) === sinAcentos(alt); });
+      extra = '(Ajustada automáticamente desde "' + inputCity.value + '")';
+      inputCity.value = hit;
+    }
+  }
+  actualizarHintCiudad(extra);
 }
 document.getElementById('new-device-city').addEventListener('input', function() { actualizarHintCiudad(); });
 document.getElementById('new-device-state').addEventListener('change', function(e) { cargarCiudades(e.target.value.trim()); });
 async function obtenerDireccionDesdeCoords(lat, lng) {
-const inputDir = document.getElementById('new-device-address');
-const inputCity = document.getElementById('new-device-city');
-const inputState = document.getElementById('new-device-state');
-inputDir.value = 'Buscando dirección...';
-ciudadesAlternativas = [];
-try {
-const res = await fetch('https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&zoom=18&accept-language=es&lat=' + lat + '&lon=' + lng);
-const data = await res.json();
-const a = (data && data.address) || {};
-const limpiar = function(v) { return String(v || '').replace(/^(Departamento|Municipio|Partido)\s+(de\s+)?/i, '').trim(); };
-const candidatas = [a.city, a.town, a.village, a.municipality, a.hamlet, a.county, a.city_district, a.suburb]
-.map(limpiar).filter(Boolean);
-const unicas = candidatas.filter(function(v, idx) { return candidatas.indexOf(v) === idx; });
-inputDir.value = ((a.road || a.pedestrian || '') + ' ' + (a.house_number || '')).trim();
-inputCity.value = unicas[0] || '';
-ciudadesAlternativas = unicas.slice(1);
-inputState.value = String(a.state || '').replace(/^provincia de\s+/i, '').trim();
-await cargarCiudades(inputState.value);
-} catch (e) {
-inputDir.value = '';
-mostrarBanner('No se pudo obtener la dirección automáticamente. Completala a mano.', 'error');
-}
+  const inputDir = document.getElementById('new-device-address');
+  const inputCity = document.getElementById('new-device-city');
+  const inputState = document.getElementById('new-device-state');
+  inputDir.value = 'Buscando dirección...';
+  ciudadesAlternativas = [];
+  try {
+    const res = await fetch('https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&zoom=18&accept-language=es&lat=' + lat + '&lon=' + lng);
+    const data = await res.json();
+    const a = (data && data.address) || {};
+    const limpiar = function(v) { return String(v || '').replace(/^(Departamento|Municipio|Partido)\s+(de\s+)?/i, '').trim(); };
+    const candidatas = [a.city, a.town, a.village, a.municipality, a.hamlet, a.county, a.city_district, a.suburb]
+      .map(limpiar).filter(Boolean);
+    const unicas = candidatas.filter(function(v, idx) { return candidatas.indexOf(v) === idx; });
+    inputDir.value = ((a.road || a.pedestrian || '') + ' ' + (a.house_number || '')).trim();
+    inputCity.value = unicas[0] || '';
+    ciudadesAlternativas = unicas.slice(1);
+    inputState.value = String(a.state || '').replace(/^provincia de\s+/i, '').trim();
+    await cargarCiudades(inputState.value);
+  } catch (e) {
+    inputDir.value = '';
+    mostrarBanner('No se pudo obtener la dirección automáticamente. Completala a mano.', 'error');
+  }
 }
 document.getElementById('btn-geolocalizar').onclick = function() {
-if (!navigator.geolocation) {
-return mostrarBanner('Tu navegador no soporta geolocalización.', 'error');
-}
-navigator.geolocation.getCurrentPosition(function(pos) {
-const lat = pos.coords.latitude;
-const lng = pos.coords.longitude;
-if (mapaLeaflet && marcadorUbicacion) {
-mapaLeaflet.setView([lat, lng], 16);
-marcadorUbicacion.setLatLng([lat, lng]);
-}
-selectedLat = Number(lat.toFixed(6));
-selectedLng = Number(lng.toFixed(6));
-document.getElementById('coords-display').textContent = 'Lat: ' + selectedLat + ' | Lng: ' + selectedLng;
-obtenerDireccionDesdeCoords(selectedLat, selectedLng);
-}, function() {
-mostrarBanner('No se pudo obtener tu ubicación GPS. Marcá el punto manualmente en el mapa.', 'error');
-});
+  if (!navigator.geolocation) {
+    return mostrarBanner('Tu navegador no soporta geolocalización.', 'error');
+  }
+  navigator.geolocation.getCurrentPosition(function(pos) {
+    const lat = pos.coords.latitude;
+    const lng = pos.coords.longitude;
+    if (mapaLeaflet && marcadorUbicacion) {
+      mapaLeaflet.setView([lat, lng], 16);
+      marcadorUbicacion.setLatLng([lat, lng]);
+    }
+    selectedLat = Number(lat.toFixed(6));
+    selectedLng = Number(lng.toFixed(6));
+    document.getElementById('coords-display').textContent = 'Lat: ' + selectedLat + ' | Lng: ' + selectedLng;
+    obtenerDireccionDesdeCoords(selectedLat, selectedLng);
+  }, function() {
+    mostrarBanner('No se pudo obtener tu ubicación GPS. Marcá el punto manualmente en el mapa.', 'error');
+  });
 };
+
 // ---------- MÉTRICAS PERSISTENTES (SUPABASE) ----------
 const metricasVacias = function() {
-return { totalOps: 0, netIncome: 0, approved: 0, rejected: 0, lastFeePercent: 0, avgFeePercent: 0, feeSum: 0 };
+  return { totalOps: 0, netIncome: 0, approved: 0, rejected: 0, lastFeePercent: 0, avgFeePercent: 0, feeSum: 0 };
 };
 let metricasCache = {};
 async function obtenerMetricas(deviceId) {
-if (!deviceId) return metricasVacias();
-try {
-const res = await fetch('/paneldecontrol/api/metricas/' + encodeURIComponent(deviceId), {
-headers: { 'Authorization': 'Bearer ' + sessionJWT }
-});
-if (!res.ok) throw new Error('No se pudieron consultar las métricas');
-const data = await res.json();
-metricasCache[deviceId] = data.metricas || metricasVacias();
-return metricasCache[deviceId];
-} catch (e) {
-console.error('Error consultando métricas:', e);
-return metricasCache[deviceId] || metricasVacias();
-}
+  if (!deviceId) return metricasVacias();
+  try {
+    const res = await fetch('/paneldecontrol/api/metricas/' + encodeURIComponent(deviceId), {
+      headers: { 'Authorization': 'Bearer ' + sessionJWT }
+    });
+    if (!res.ok) throw new Error('No se pudieron consultar las métricas');
+    const data = await res.json();
+    metricasCache[deviceId] = data.metricas || metricasVacias();
+    return metricasCache[deviceId];
+  } catch (e) {
+    console.error('Error consultando métricas:', e);
+    return metricasCache[deviceId] || metricasVacias();
+  }
 }
 async function actualizarPanelMetricas() {
-const panel = document.getElementById('metrics-panel');
-if (!selectedDeviceId) { panel.classList.add('hidden'); document.getElementById('history-panel').classList.add('hidden'); return; }
-panel.classList.remove('hidden');
-document.getElementById('metrics-device-title').textContent = selectedDeviceId;
-const deviceId = selectedDeviceId;
-const m = await obtenerMetricas(deviceId);
-// Evitar que una respuesta tardía de otro dispositivo cambie el panel actual.
-if (deviceId !== selectedDeviceId) return;
-document.getElementById('stat-total-ops').textContent = m.totalOps;
-document.getElementById('stat-net-income').textContent = '$' + Number(m.netIncome).toFixed(2);
-document.getElementById('stat-approved').textContent = m.approved;
-document.getElementById('stat-rejected').textContent = m.rejected;
-document.getElementById('stat-fee-percent').textContent = Number(m.lastFeePercent || 0) + '%';
-document.getElementById('stat-fee-sub').textContent = m.approved > 0 ? ('Prom: ' + Number(m.avgFeePercent || 0) + '%') : 'Sin cobros aún';
-cargarHistorial();
+  const panel = document.getElementById('metrics-panel');
+  if (!selectedDeviceId) { panel.classList.add('hidden'); document.getElementById('history-panel').classList.add('hidden'); return; }
+  panel.classList.remove('hidden');
+  document.getElementById('metrics-device-title').textContent = selectedDeviceId;
+  const deviceId = selectedDeviceId;
+  const m = await obtenerMetricas(deviceId);
+  if (deviceId !== selectedDeviceId) return;
+  document.getElementById('stat-total-ops').textContent = m.totalOps;
+  document.getElementById('stat-net-income').textContent = '$' + Number(m.netIncome).toFixed(2);
+  document.getElementById('stat-approved').textContent = m.approved;
+  document.getElementById('stat-rejected').textContent = m.rejected;
+  document.getElementById('stat-fee-percent').textContent = Number(m.lastFeePercent || 0) + '%';
+  document.getElementById('stat-fee-sub').textContent = m.approved > 0 ? ('Prom: ' + Number(m.avgFeePercent || 0) + '%') : 'Sin cobros aún';
+  cargarHistorial();
 }
 document.getElementById('btn-reset-metrics').onclick = async function() {
-if (!selectedDeviceId) return;
-if (!confirm('¿Reiniciar el período de métricas de ' + selectedDeviceId + '? Los pagos históricos no se borran.')) return;
-const res = await fetch('/paneldecontrol/api/metricas/' + encodeURIComponent(selectedDeviceId) + '/reiniciar', {
-method: 'POST', headers: { 'Authorization': 'Bearer ' + sessionJWT }
-});
-if (!res.ok) return mostrarBanner('No se pudo reiniciar el período de métricas.', 'error');
-await actualizarPanelMetricas();
+  if (!selectedDeviceId) return;
+  if (!confirm('¿Reiniciar el período de métricas de ' + selectedDeviceId + '? Los pagos históricos no se borran.')) return;
+  const res = await fetch('/paneldecontrol/api/metricas/' + encodeURIComponent(selectedDeviceId) + '/reiniciar', {
+    method: 'POST', headers: { 'Authorization': 'Bearer ' + sessionJWT }
+  });
+  if (!res.ok) return mostrarBanner('No se pudo reiniciar el período de métricas.', 'error');
+  await actualizarPanelMetricas();
 };
+
 // ---------- HISTORIAL DE PAGOS Y DEVOLUCIONES ----------
 const ZONA_AR = 'America/Argentina/Buenos_Aires';
 function fechaAR(diasAtras) {
-return new Date(Date.now() - diasAtras * 86400000).toLocaleDateString('en-CA', { timeZone: ZONA_AR });
+  return new Date(Date.now() - diasAtras * 86400000).toLocaleDateString('en-CA', { timeZone: ZONA_AR });
 }
 function fmtMonto(n) {
-return '$' + Number(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return '$' + Number(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 function fmtFechaHora(iso) {
-return new Date(iso).toLocaleString('es-AR', { timeZone: ZONA_AR, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  return new Date(iso).toLocaleString('es-AR', { timeZone: ZONA_AR, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 }
 function fmtDia(ymd) {
-const partes = String(ymd).split('-');
-return partes[2] + '/' + partes[1] + '/' + partes[0];
+  const partes = String(ymd).split('-');
+  return partes[2] + '/' + partes[1] + '/' + partes[0];
 }
-// Estado legible de un pago + si ofrece el botón "Devolver"
 function describirPago(p) {
-if (p.estado !== 'processed') return { texto: 'No aprobado', clase: 'bg-gray-700 text-gray-300', devolver: null };
-switch (p.despacho_estado) {
-case 'confirmado': return { texto: 'Despachado', clase: 'bg-green-900/60 text-green-300', devolver: 'suave' };
-case 'no_aplica': return { texto: 'Aprobado', clase: 'bg-green-900/60 text-green-300', devolver: 'suave' };
-case 'pendiente': return { texto: 'Esperando despacho', clase: 'bg-yellow-900/60 text-yellow-300', devolver: null };
-case 'reembolsando': return { texto: 'Reembolsando…', clase: 'bg-yellow-900/60 text-yellow-300', devolver: null };
-case 'reembolsado': return { texto: 'Reembolsado', clase: 'bg-blue-900/60 text-blue-300', devolver: null };
-case 'no_despachado': return { texto: 'NO despachado', clase: 'bg-red-900/60 text-red-300', devolver: 'fuerte' };
-case 'reembolso_fallido': return { texto: 'Reembolso falló', clase: 'bg-red-900/60 text-red-300', devolver: 'fuerte' };
-default: return { texto: String(p.despacho_estado || p.estado), clase: 'bg-gray-700 text-gray-300', devolver: null };
-}
+  if (p.estado !== 'processed') return { texto: 'No aprobado', clase: 'bg-gray-700 text-gray-300', devolver: null };
+  switch (p.despacho_estado) {
+    case 'confirmado': return { texto: 'Despachado', clase: 'bg-green-900/60 text-green-300', devolver: 'suave' };
+    case 'no_aplica': return { texto: 'Aprobado', clase: 'bg-green-900/60 text-green-300', devolver: 'suave' };
+    case 'pendiente': return { texto: 'Esperando despacho', clase: 'bg-yellow-900/60 text-yellow-300', devolver: null };
+    case 'reembolsando': return { texto: 'Reembolsando…', clase: 'bg-yellow-900/60 text-yellow-300', devolver: null };
+    case 'reembolsado': return { texto: 'Reembolsado', clase: 'bg-blue-900/60 text-blue-300', devolver: null };
+    case 'no_despachado': return { texto: 'NO despachado', clase: 'bg-red-900/60 text-red-300', devolver: 'fuerte' };
+    case 'reembolso_fallido': return { texto: 'Reembolso falló', clase: 'bg-red-900/60 text-red-300', devolver: 'fuerte' };
+    default: return { texto: String(p.despacho_estado || p.estado), clase: 'bg-gray-700 text-gray-300', devolver: null };
+  }
 }
 let historialPedido = 0;
 async function cargarHistorial() {
-const panel = document.getElementById('history-panel');
-if (!selectedDeviceId) { panel.classList.add('hidden'); return; }
-panel.classList.remove('hidden');
-document.getElementById('history-device-title').textContent = selectedDeviceId;
-const inDesde = document.getElementById('hist-desde');
-const inHasta = document.getElementById('hist-hasta');
-if (!inDesde.value) inDesde.value = fechaAR(29);
-if (!inHasta.value) inHasta.value = fechaAR(0);
-const deviceId = selectedDeviceId;
-const turno = ++historialPedido;
-try {
-const res = await fetch('/paneldecontrol/api/historial/' + encodeURIComponent(deviceId) +
-'?desde=' + encodeURIComponent(inDesde.value) + '&hasta=' + encodeURIComponent(inHasta.value), {
-headers: { 'Authorization': 'Bearer ' + sessionJWT }
-});
-const data = await res.json().catch(function() { return {}; });
-if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
-// Descartar respuestas viejas (cambió el equipo o hubo una consulta más reciente)
-if (deviceId !== selectedDeviceId || turno !== historialPedido) return;
-dibujarHistorial(data);
-} catch (e) {
-if (deviceId !== selectedDeviceId || turno !== historialPedido) return;
-document.getElementById('hist-resumen').innerHTML = '<p class="col-span-full text-xs text-red-300">' + esc(e.message) + '</p>';
-document.getElementById('hist-dias').innerHTML = '';
-document.getElementById('hist-pagos').innerHTML = '';
+  const panel = document.getElementById('history-panel');
+  if (!selectedDeviceId) { panel.classList.add('hidden'); return; }
+  panel.classList.remove('hidden');
+  const devSel = listaDispositivos.find(function(d) { return d.device_id === selectedDeviceId; });
+  const nombreHist = devSel && devSel.etiqueta ? devSel.etiqueta + ' (' + selectedDeviceId + ')' : selectedDeviceId;
+  document.getElementById('history-device-title').textContent = nombreHist;
+  const inDesde = document.getElementById('hist-desde');
+  const inHasta = document.getElementById('hist-hasta');
+  if (!inDesde.value) inDesde.value = fechaAR(29);
+  if (!inHasta.value) inHasta.value = fechaAR(0);
+  const deviceId = selectedDeviceId;
+  const turno = ++historialPedido;
+  try {
+    const res = await fetch('/paneldecontrol/api/historial/' + encodeURIComponent(deviceId) +
+      '?desde=' + encodeURIComponent(inDesde.value) + '&hasta=' + encodeURIComponent(inHasta.value), {
+      headers: { 'Authorization': 'Bearer ' + sessionJWT }
+    });
+    const data = await res.json().catch(function() { return {}; });
+    if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
+    if (deviceId !== selectedDeviceId || turno !== historialPedido) return;
+    ultimoHistorial = Object.assign({}, data, { device_id: deviceId });
+    dibujarHistorial(ultimoHistorial);
+  } catch (e) {
+    if (deviceId !== selectedDeviceId || turno !== historialPedido) return;
+    ultimoHistorial = null;
+    document.getElementById('hist-resumen').innerHTML = '<p class="col-span-full text-xs text-red-300">' + esc(e.message) + '</p>';
+    document.getElementById('hist-dias').innerHTML = '';
+    document.getElementById('hist-pagos').innerHTML = '';
+  }
 }
+function exportarHistorialPDF(data, deviceId) {
+  if (!data || !window.jspdf || !window.jspdf.jsPDF) {
+    return mostrarBanner('No hay historial cargado o no se pudo iniciar el PDF.', 'error');
+  }
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+
+  const idEq = deviceId || data.device_id || '';
+  const devSel = listaDispositivos.find(function(d) { return d.device_id === idEq; });
+  const etiqueta = (devSel && devSel.etiqueta) || data.etiqueta || '';
+  const nombreEq = etiqueta ? etiqueta + ' (' + idEq + ')' : idEq;
+  const desde = data.desde || document.getElementById('hist-desde').value;
+  const hasta = data.hasta || document.getElementById('hist-hasta').value;
+
+  doc.setFontSize(16);
+  doc.text('Historial de pagos', 14, 16);
+  doc.setFontSize(10);
+  doc.setTextColor(100);
+  doc.text('Equipo: ' + nombreEq, 14, 23);
+  if (data.ubicacion) doc.text('Ubicación: ' + data.ubicacion, 14, 28);
+  doc.text('Rango: ' + desde + ' a ' + hasta, 14, data.ubicacion ? 33 : 28);
+  doc.text('Generado: ' + new Date().toLocaleString('es-AR'), 14, data.ubicacion ? 38 : 33);
+  doc.setTextColor(0);
+
+  const t = data.total || {};
+  doc.text(
+    'Aprobados: ' + (t.aprobados || 0) +
+    ' | Reembolsados: ' + (t.reembolsados || 0) +
+    ' | Rechazados: ' + (t.rechazados || 0) +
+    ' | Bruto: ' + fmtMonto(t.bruto) +
+    ' | Neto: ' + fmtMonto(t.neto),
+    14,
+    data.ubicacion ? 45 : 40
+  );
+
+  const pagos = (data.pagos || []).map(function(p) {
+    const d = describirPago(p);
+    const pDev = p.device_id || idEq;
+    const pEtiq = p.etiqueta || etiqueta;
+    const eqTexto = (pEtiq ? pEtiq + '\n' : '') + pDev + (p.order_id ? ' · ' + p.order_id : '');
+    return [fmtFechaHora(p.created_at), eqTexto, fmtMonto(p.monto_bruto), d.texto];
+  });
+
+  if (typeof doc.autoTable === 'function') {
+    doc.autoTable({
+      startY: data.ubicacion ? 50 : 45,
+      head: [['Fecha y hora', 'Equipo / ID / Orden', 'Monto', 'Estado']],
+      body: pagos,
+      styles: { fontSize: 8 }
+    });
+  }
+
+  doc.save('historial-' + (idEq || 'equipo') + '-' + desde + '_a_' + hasta + '.pdf');
 }
 function dibujarHistorial(data) {
-const t = data.total || {};
-const tarjeta = function(titulo, valor, clase) {
-return '<div class="bg-gray-900 border border-gray-700 rounded-lg p-3"><p class="text-[10px] uppercase text-gray-500">' + titulo + '</p><p class="text-lg font-bold font-mono ' + clase + '">' + valor + '</p></div>';
-};
-document.getElementById('hist-resumen').innerHTML =
-tarjeta('Aprobados', esc(t.aprobados || 0), 'text-green-400') +
-tarjeta('Reembolsados', esc(t.reembolsados || 0), 'text-blue-400') +
-tarjeta('Rechazados', esc(t.rechazados || 0), 'text-red-400') +
-tarjeta('Bruto', esc(fmtMonto(t.bruto)), 'text-gray-100') +
-tarjeta('Neto', esc(fmtMonto(t.neto)), 'text-yellow-400');
+  const t = data.total || {};
+  const tarjeta = function(titulo, valor, clase) {
+    return '<div class="bg-gray-900 border border-gray-700 rounded-lg p-3"><p class="text-[10px] uppercase text-gray-500">' + titulo + '</p><p class="text-lg font-bold font-mono ' + clase + '">' + valor + '</p></div>';
+  };
+  document.getElementById('hist-resumen').innerHTML =
+    tarjeta('Aprobados', esc(t.aprobados || 0), 'text-green-400') +
+    tarjeta('Reembolsados', esc(t.reembolsados || 0), 'text-blue-400') +
+    tarjeta('Rechazados', esc(t.rechazados || 0), 'text-red-400') +
+    tarjeta('Bruto', esc(fmtMonto(t.bruto)), 'text-gray-100') +
+    tarjeta('Neto', esc(fmtMonto(t.neto)), 'text-yellow-400');
 
-const dias = data.dias || [];
-document.getElementById('hist-dias').innerHTML = dias.length ? dias.map(function(d) {
-return '<tr class="border-b border-gray-700/60">' +
-'<td class="p-2 font-mono">' + esc(fmtDia(d.fecha)) + '</td>' +
-'<td class="p-2 text-right font-mono text-green-400">' + esc(d.aprobados) + '</td>' +
-'<td class="p-2 text-right font-mono text-blue-400">' + esc(d.reembolsados) + '</td>' +
-'<td class="p-2 text-right font-mono text-red-400">' + esc(d.rechazados) + '</td>' +
-'<td class="p-2 text-right font-mono">' + esc(fmtMonto(d.bruto)) + '</td>' +
-'<td class="p-2 text-right font-mono text-gray-400">' + esc(fmtMonto(d.comision)) + '</td>' +
-'<td class="p-2 text-right font-mono text-yellow-400">' + esc(fmtMonto(d.neto)) + '</td></tr>';
-}).join('') : '<tr><td colspan="7" class="p-3 text-center text-gray-500 italic">Sin operaciones en el rango elegido</td></tr>';
+  const dias = data.dias || [];
+  document.getElementById('hist-dias').innerHTML = dias.length ? dias.map(function(d) {
+    return '<tr class="border-b border-gray-700/60">' +
+      '<td class="p-2 font-mono">' + esc(fmtDia(d.fecha)) + '</td>' +
+      '<td class="p-2 text-right font-mono text-green-400">' + esc(d.aprobados) + '</td>' +
+      '<td class="p-2 text-right font-mono text-blue-400">' + esc(d.reembolsados) + '</td>' +
+      '<td class="p-2 text-right font-mono text-red-400">' + esc(d.rechazados) + '</td>' +
+      '<td class="p-2 text-right font-mono">' + esc(fmtMonto(d.bruto)) + '</td>' +
+      '<td class="p-2 text-right font-mono text-gray-400">' + esc(fmtMonto(d.comision)) + '</td>' +
+      '<td class="p-2 text-right font-mono text-yellow-400">' + esc(fmtMonto(d.neto)) + '</td></tr>';
+  }).join('') : '<tr><td colspan="7" class="p-3 text-center text-gray-500 italic">Sin operaciones en el rango elegido</td></tr>';
 
-const pagos = data.pagos || [];
-let sinDevolver = 0;
-document.getElementById('hist-pagos').innerHTML = pagos.length ? pagos.map(function(p) {
-const d = describirPago(p);
-if (d.devolver === 'fuerte') sinDevolver++;
-let boton = '';
-if (d.devolver) {
-boton = '<button type="button" class="btn-devolver px-2 py-1 rounded text-[11px] font-bold transition ' +
-(d.devolver === 'fuerte' ? 'bg-red-600 hover:bg-red-500 text-white' : 'bg-gray-700 hover:bg-gray-600 text-gray-200') +
-'" data-orden="' + esc(p.order_id) + '" data-estado="' + esc(p.despacho_estado) + '" data-monto="' + esc(p.monto_bruto) + '">Devolver</button>';
-}
-const err = p.reembolso_error ? ' title="' + esc(p.reembolso_error) + '"' : '';
-return '<tr class="border-b border-gray-700/60">' +
-'<td class="p-2 font-mono whitespace-nowrap">' + esc(fmtFechaHora(p.created_at)) + '</td>' +
-'<td class="p-2 font-mono text-gray-400 max-w-[140px] truncate">' + esc(p.order_id) + '</td>' +
-'<td class="p-2 text-right font-mono">' + esc(fmtMonto(p.monto_bruto)) + '</td>' +
-'<td class="p-2"><span' + err + ' class="px-2 py-0.5 rounded text-[10px] font-bold ' + d.clase + '">' + esc(d.texto) + '</span></td>' +
-'<td class="p-2 text-right">' + boton + '</td></tr>';
-}).join('') : '<tr><td colspan="5" class="p-3 text-center text-gray-500 italic">Sin pagos en el rango elegido</td></tr>';
-document.getElementById('hist-truncado').textContent = data.truncado ? '(se muestran los 300 más recientes; los totales incluyen todos)' : '';
+  const pagos = data.pagos || [];
+  const devSel = listaDispositivos.find(function(d) { return d.device_id === selectedDeviceId; });
+  const etiquetaBase = (devSel && devSel.etiqueta) ? devSel.etiqueta : '';
+  let sinDevolver = 0;
 
-const alerta = document.getElementById('hist-alerta');
-if (sinDevolver > 0) {
-alerta.textContent = 'Hay ' + sinDevolver + ' pago(s) cobrado(s) que NO se despacharon y todavía no se devolvieron. Usá el botón "Devolver" de la lista.';
-alerta.classList.remove('hidden');
-} else {
-alerta.classList.add('hidden');
-}
+  document.getElementById('hist-pagos').innerHTML = pagos.length ? pagos.map(function(p) {
+    const d = describirPago(p);
+    if (d.devolver === 'fuerte') sinDevolver++;
+    const devId = p.device_id || data.device_id || selectedDeviceId || '';
+    const tituloEq = p.etiqueta || etiquetaBase || devId || '—';
+    let boton = '';
+    if (d.devolver) {
+      boton = '<button type="button" class="btn-devolver px-2 py-1 rounded text-[11px] font-bold transition ' +
+        (d.devolver === 'fuerte' ? 'bg-red-600 hover:bg-red-500 text-white' : 'bg-gray-700 hover:bg-gray-600 text-gray-200') +
+        '" data-orden="' + esc(p.order_id) + '" data-estado="' + esc(p.despacho_estado) + '" data-monto="' + esc(p.monto_bruto) + '">Devolver</button>';
+    }
+    const err = p.reembolso_error ? ' title="' + esc(p.reembolso_error) + '"' : '';
+    return '<tr class="border-b border-gray-700/60">' +
+      '<td class="p-2 font-mono whitespace-nowrap">' + esc(fmtFechaHora(p.created_at)) + '</td>' +
+      '<td class="p-2 max-w-[220px]">' +
+        '<div class="text-yellow-400 font-semibold truncate">' + esc(tituloEq) + '</div>' +
+        '<div class="font-mono text-[10px] text-gray-400 truncate">' + esc(devId) + (p.order_id ? ' · ' + esc(p.order_id) : '') + '</div>' +
+      '</td>' +
+      '<td class="p-2 text-right font-mono">' + esc(fmtMonto(p.monto_bruto)) + '</td>' +
+      '<td class="p-2"><span' + err + ' class="px-2 py-0.5 rounded text-[10px] font-bold ' + d.clase + '">' + esc(d.texto) + '</span></td>' +
+      '<td class="p-2 text-right">' + boton + '</td></tr>';
+  }).join('') : '<tr><td colspan="5" class="p-3 text-center text-gray-500 italic">Sin pagos en el rango elegido</td></tr>';
+  document.getElementById('hist-truncado').textContent = data.truncado ? '(se muestran los 300 más recientes; los totales incluyen todos)' : '';
+
+  const alerta = document.getElementById('hist-alerta');
+  if (sinDevolver > 0) {
+    alerta.textContent = 'Hay ' + sinDevolver + ' pago(s) cobrado(s) que NO se despacharon y todavía no se devolvieron. Usá el botón "Devolver" de la lista.';
+    alerta.classList.remove('hidden');
+  } else {
+    alerta.classList.add('hidden');
+  }
 }
 document.getElementById('btn-hist-consultar').onclick = function() { cargarHistorial(); };
+document.getElementById('btn-hist-pdf').onclick = function() { exportarHistorialPDF(ultimoHistorial, selectedDeviceId); };
 document.querySelectorAll('.btn-rango').forEach(function(b) {
-b.onclick = function() {
-document.getElementById('hist-desde').value = fechaAR(Number(b.getAttribute('data-rango')));
-document.getElementById('hist-hasta').value = fechaAR(0);
-cargarHistorial();
-};
+  b.onclick = function() {
+    document.getElementById('hist-desde').value = fechaAR(Number(b.getAttribute('data-rango')));
+    document.getElementById('hist-hasta').value = fechaAR(0);
+    cargarHistorial();
+  };
 });
 document.getElementById('hist-pagos').addEventListener('click', async function(e) {
-const btn = e.target.closest('.btn-devolver');
-if (!btn) return;
-const orden = btn.getAttribute('data-orden');
-const estado = btn.getAttribute('data-estado');
-const monto = fmtMonto(btn.getAttribute('data-monto'));
-let aviso = '¿Devolver ' + monto + ' al cliente (orden ' + orden + ')?\n\nMercado Pago lo descuenta del saldo de tu cuenta.';
-if (estado === 'confirmado' || estado === 'no_aplica') {
-aviso = 'Este pago figura como DESPACHADO.\n\n' + aviso + '\n\nHacelo solo si el cliente no recibió el producto.';
-}
-if (!confirm(aviso)) return;
-btn.disabled = true;
-btn.textContent = '…';
-try {
-const res = await fetch('/paneldecontrol/api/reembolsar', {
-method: 'POST',
-headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
-body: JSON.stringify({ orderId: orden })
+  const btn = e.target.closest('.btn-devolver');
+  if (!btn) return;
+  const orden = btn.getAttribute('data-orden');
+  const estado = btn.getAttribute('data-estado');
+  const monto = fmtMonto(btn.getAttribute('data-monto'));
+  let aviso = '¿Devolver ' + monto + ' al cliente (orden ' + orden + ')?\n\nMercado Pago lo descuenta del saldo de tu cuenta.';
+  if (estado === 'confirmado' || estado === 'no_aplica') {
+    aviso = 'Este pago figura como DESPACHADO.\n\n' + aviso + '\n\nHacelo solo si el cliente no recibió el producto.';
+  }
+  if (!confirm(aviso)) return;
+  btn.disabled = true;
+  btn.textContent = '…';
+  try {
+    const res = await fetch('/paneldecontrol/api/reembolsar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
+      body: JSON.stringify({ orderId: orden })
+    });
+    const data = await res.json().catch(function() { return {}; });
+    if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
+    mostrarBanner('Pago devuelto correctamente.', 'ok');
+  } catch (err) {
+    mostrarBanner(err.message, 'error');
+  }
+  await actualizarPanelMetricas();
 });
-const data = await res.json().catch(function() { return {}; });
-if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
-mostrarBanner('Pago devuelto correctamente.', 'ok');
-} catch (err) {
-mostrarBanner(err.message, 'error');
-}
-await actualizarPanelMetricas();
-});
+
 // ---------- SESIÓN ----------
 _supabase.auth.onAuthStateChange(function(event, session) {
-if (session) {
-sessionJWT = session.access_token;
-currentUserId = session.user.id;
-document.getElementById('user-email').innerText = 'Operador: ' + session.user.email;
-loginScreen.classList.add('hidden');
-dashboardScreen.classList.remove('hidden');
-inicializarMapa();
-inicializarDashboard();
-iniciarPusher();
-} else {
-sessionJWT = null;
-dashboardScreen.classList.add('hidden');
-loginScreen.classList.remove('hidden');
-}
+  if (session) {
+    sessionJWT = session.access_token;
+    currentUserId = session.user.id;
+    document.getElementById('user-email').innerText = 'Operador: ' + session.user.email;
+    loginScreen.classList.add('hidden');
+    dashboardScreen.classList.remove('hidden');
+    inicializarMapa();
+    inicializarDashboard();
+    iniciarPusher();
+  } else {
+    sessionJWT = null;
+    dashboardScreen.classList.add('hidden');
+    loginScreen.classList.remove('hidden');
+  }
 });
 document.getElementById('btn-google-login').onclick = function() {
-_supabase.auth.signInWithOAuth({
-provider: 'google',
-options: { redirectTo: window.location.origin + '/paneldecontrol' }
-});
+  _supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: { redirectTo: window.location.origin + '/paneldecontrol' }
+  });
 };
 document.getElementById('btn-email-login').onclick = async function() {
-const email = document.getElementById('auth-email').value.trim();
-const password = document.getElementById('auth-password').value;
-if (!email || !password) return authMsg('Completá email y contraseña.', false);
-const { error } = await _supabase.auth.signInWithPassword({ email: email, password: password });
-if (error) authMsg('No se pudo ingresar: ' + error.message, false);
+  const email = document.getElementById('auth-email').value.trim();
+  const password = document.getElementById('auth-password').value;
+  if (!email || !password) return authMsg('Completá email y contraseña.', false);
+  const { error } = await _supabase.auth.signInWithPassword({ email: email, password: password });
+  if (error) authMsg('No se pudo ingresar: ' + error.message, false);
 };
 document.getElementById('btn-email-signup').onclick = async function() {
-const email = document.getElementById('auth-email').value.trim();
-const password = document.getElementById('auth-password').value;
-if (!email || password.length < 6) return authMsg('Ingresá un email y una contraseña de al menos 6 caracteres.', false);
-const { data, error } = await _supabase.auth.signUp({
-email: email, password: password,
-options: { emailRedirectTo: window.location.origin + '/paneldecontrol' }
-});
-if (error) return authMsg('No se pudo crear la cuenta: ' + error.message, false);
-if (!data.session) authMsg('Cuenta creada. Revisá tu email para confirmarla y luego ingresá.', true);
+  const email = document.getElementById('auth-email').value.trim();
+  const password = document.getElementById('auth-password').value;
+  if (!email || password.length < 6) return authMsg('Ingresá un email y una contraseña de al menos 6 caracteres.', false);
+  const { data, error } = await _supabase.auth.signUp({
+    email: email, password: password,
+    options: { emailRedirectTo: window.location.origin + '/paneldecontrol' }
+  });
+  if (error) return authMsg('No se pudo crear la cuenta: ' + error.message, false);
+  if (!data.session) authMsg('Cuenta creada. Revisá tu email para confirmarla y luego ingresá.', true);
 };
 document.getElementById('btn-logout').onclick = function() { _supabase.auth.signOut(); };
+
 // ---------- SELECTOR DE PESTAÑAS Y MONITOR INDIVIDUAL ----------
 function renderizarTabsDispositivos() {
-const tabsContainer = document.getElementById('device-tabs');
-const badge = document.getElementById('selected-device-badge');
-tabsContainer.innerHTML = '';
-if (listaDispositivos.length === 0) {
-selectedDeviceId = null;
-badge.textContent = 'Ningún equipo vinculado';
-tabsContainer.innerHTML = '<span class="text-xs text-gray-500 italic">Vinculá una terminal para ver sus métricas y eventos...</span>';
-actualizarPanelMetricas();
-renderizarMonitorSeleccionado();
-return;
-}
-const existe = listaDispositivos.some(function(d) { return d.device_id === selectedDeviceId; });
-if (!selectedDeviceId || !existe) {
-selectedDeviceId = listaDispositivos[0].device_id;
-}
-badge.textContent = 'Monitoreando: ' + selectedDeviceId;
-listaDispositivos.forEach(function(d) {
-const activo = d.device_id === selectedDeviceId;
-const btn = document.createElement('button');
-btn.className = 'px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition flex items-center gap-2 ' +
-(activo ? 'bg-yellow-500 text-gray-900 shadow-md' : 'bg-gray-900 text-gray-300 border border-gray-600 hover:border-yellow-500');
-btn.innerHTML = '<span class="h-2 w-2 rounded-full ' + (activo ? 'bg-gray-900' : 'bg-green-400') + '"></span>' + esc(d.device_id);
-btn.onclick = function() {
-selectedDeviceId = d.device_id;
-renderizarTabsDispositivos();
-};
-tabsContainer.appendChild(btn);
-});
-actualizarPanelMetricas();
-renderizarMonitorSeleccionado();
+  const tabsContainer = document.getElementById('device-tabs');
+  const badge = document.getElementById('selected-device-badge');
+  tabsContainer.innerHTML = '';
+  if (listaDispositivos.length === 0) {
+    selectedDeviceId = null;
+    badge.textContent = 'Ningún equipo vinculado';
+    tabsContainer.innerHTML = '<span class="text-xs text-gray-500 italic">Vinculá una terminal para ver sus métricas y eventos...</span>';
+    actualizarPanelMetricas();
+    renderizarMonitorSeleccionado();
+    return;
+  }
+  const existe = listaDispositivos.some(function(d) { return d.device_id === selectedDeviceId; });
+  if (!selectedDeviceId || !existe) {
+    selectedDeviceId = listaDispositivos[0].device_id;
+  }
+  badge.textContent = 'Monitoreando: ' + selectedDeviceId;
+  listaDispositivos.forEach(function(d) {
+    const activo = d.device_id === selectedDeviceId;
+    const btn = document.createElement('button');
+    btn.className = 'px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition flex items-center gap-2 ' +
+      (activo ? 'bg-yellow-500 text-gray-900 shadow-md' : 'bg-gray-900 text-gray-300 border border-gray-600 hover:border-yellow-500');
+    btn.innerHTML = '<span class="h-2 w-2 rounded-full ' + (activo ? 'bg-gray-900' : 'bg-green-400') + '"></span>' + esc(d.etiqueta || d.device_id);
+    btn.onclick = function() {
+      selectedDeviceId = d.device_id;
+      renderizarTabsDispositivos();
+    };
+    tabsContainer.appendChild(btn);
+  });
+  actualizarPanelMetricas();
+  renderizarMonitorSeleccionado();
 }
 function renderizarMonitorSeleccionado() {
-logsContainer.innerHTML = '';
-if (!selectedDeviceId) {
-logsContainer.innerHTML = '<p class="text-gray-500 text-sm italic">Seleccioná una terminal arriba para ver sus eventos en vivo...</p>';
-return;
-}
-const historial = logsPorDispositivo[selectedDeviceId] || [];
-if (historial.length === 0) {
-logsContainer.innerHTML = '<p class="text-gray-500 text-sm italic">Esperando interacciones de ' + esc(selectedDeviceId) + ' o Mercado Pago...</p>';
-return;
-}
-historial.forEach(function(ev) {
-logsContainer.appendChild(crearElementoLog(ev));
-});
+  logsContainer.innerHTML = '';
+  if (!selectedDeviceId) {
+    logsContainer.innerHTML = '<p class="text-gray-500 text-sm italic">Seleccioná una terminal arriba para ver sus eventos en vivo...</p>';
+    return;
+  }
+  const historial = logsPorDispositivo[selectedDeviceId] || [];
+  if (historial.length === 0) {
+    logsContainer.innerHTML = '<p class="text-gray-500 text-sm italic">Esperando interacciones de ' + esc(selectedDeviceId) + ' o Mercado Pago...</p>';
+    return;
+  }
+  historial.forEach(function(ev) {
+    logsContainer.appendChild(crearElementoLog(ev));
+  });
 }
 function crearElementoLog(data) {
-const origen = String(data.origen || '');
-let colorOrigen = 'bg-blue-600';
-if (origen.indexOf('MP') !== -1) colorOrigen = 'bg-blue-500';
-if (origen.indexOf('mtml') === 0) colorOrigen = 'bg-yellow-500 text-gray-900';
-if (origen.indexOf('SERVER') !== -1 || origen.indexOf('PANEL') !== -1) colorOrigen = 'bg-green-600';
-if (origen.indexOf('ERROR') !== -1) colorOrigen = 'bg-red-600';
-const item = document.createElement('div');
-item.className = 'p-3 border-l-4 border-yellow-500 bg-gray-700 rounded text-sm flex flex-col md:flex-row md:items-center justify-between gap-2';
-item.innerHTML =
-'<div class="flex items-center gap-2 flex-wrap">' +
-'<span class="text-gray-400 font-mono text-xs">[' + esc(data.timestamp) + ']</span>' +
-'<span class="px-2 py-0.5 rounded text-[11px] font-bold ' + colorOrigen + '">' + esc(origen) + '</span>' +
-'</div>' +
-'<span class="text-gray-100 text-xs md:text-sm break-words">' + esc(data.message || data.mensaje) + '</span>';
-return item;
+  const origen = String(data.origen || '');
+  let colorOrigen = 'bg-blue-600';
+  if (origen.indexOf('MP') !== -1) colorOrigen = 'bg-blue-500';
+  if (origen.indexOf('mtml') === 0) colorOrigen = 'bg-yellow-500 text-gray-900';
+  if (origen.indexOf('SERVER') !== -1 || origen.indexOf('PANEL') !== -1) colorOrigen = 'bg-green-600';
+  if (origen.indexOf('ERROR') !== -1) colorOrigen = 'bg-red-600';
+  const item = document.createElement('div');
+  item.className = 'p-3 border-l-4 border-yellow-500 bg-gray-700 rounded text-sm flex flex-col md:flex-row md:items-center justify-between gap-2';
+  item.innerHTML =
+    '<div class="flex items-center gap-2 flex-wrap">' +
+    '<span class="text-gray-400 font-mono text-xs">[' + esc(data.timestamp) + ']</span>' +
+    '<span class="px-2 py-0.5 rounded text-[11px] font-bold ' + colorOrigen + '">' + esc(origen) + '</span>' +
+    '</div>' +
+    '<span class="text-gray-100 text-xs md:text-sm break-words">' + esc(data.message || data.mensaje) + '</span>';
+  return item;
 }
 function registrarEventoEnMemoria(data) {
-let devId = data.device_id;
-if (!devId) {
-const textoCompleto = String(data.origen || '') + ' ' + String(data.mensaje || data.message || '');
-const encontrado = listaDispositivos.find(function(d) { return textoCompleto.indexOf(d.device_id) !== -1; });
-devId = encontrado ? encontrado.device_id : selectedDeviceId;
-}
-if (!devId) return;
-if (!logsPorDispositivo[devId]) logsPorDispositivo[devId] = [];
-logsPorDispositivo[devId].unshift(data);
-if (devId === selectedDeviceId) {
-if (logsContainer.innerHTML.indexOf('Esperando interacciones') !== -1) {
-logsContainer.innerHTML = '';
-}
-logsContainer.insertBefore(crearElementoLog(data), logsContainer.firstChild);
-if (/reembols|devoluci|SIN DESPACHAR/i.test(String(data.message || data.mensaje || ''))) {
-clearTimeout(window.__tHist);
-window.__tHist = setTimeout(cargarHistorial, 1500);
-}
-}
+  let devId = data.device_id;
+  if (!devId) {
+    const textoCompleto = String(data.origen || '') + ' ' + String(data.mensaje || data.message || '');
+    const encontrado = listaDispositivos.find(function(d) { return textoCompleto.indexOf(d.device_id) !== -1; });
+    devId = encontrado ? encontrado.device_id : selectedDeviceId;
+  }
+  if (!devId) return;
+  if (!logsPorDispositivo[devId]) logsPorDispositivo[devId] = [];
+  logsPorDispositivo[devId].unshift(data);
+  if (devId === selectedDeviceId) {
+    if (logsContainer.innerHTML.indexOf('Esperando interacciones') !== -1) {
+      logsContainer.innerHTML = '';
+    }
+    logsContainer.insertBefore(crearElementoLog(data), logsContainer.firstChild);
+    if (/reembols|devoluci|SIN DESPACHAR/i.test(String(data.message || data.mensaje || ''))) {
+      clearTimeout(window.__tHist);
+      window.__tHist = setTimeout(cargarHistorial, 1500);
+    }
+  }
 }
 document.getElementById('btn-clear-logs').onclick = function() {
-if (!selectedDeviceId) return;
-logsPorDispositivo[selectedDeviceId] = [];
-renderizarMonitorSeleccionado();
+  if (!selectedDeviceId) return;
+  logsPorDispositivo[selectedDeviceId] = [];
+  renderizarMonitorSeleccionado();
 };
+
 // ---------- DATOS DEL PANEL ----------
 async function inicializarDashboard() {
-aplicarVinculacionPendiente();
-try {
-const res = await fetch('/paneldecontrol/api/mis-datos', {
-headers: { 'Authorization': 'Bearer ' + sessionJWT }
-});
-const datos = await res.json();
-if (!res.ok) throw new Error(datos.error || 'Error al cargar datos');
-listaDispositivos = datos.dispositivos || [];
-const tieneDispositivos = listaDispositivos.length > 0;
-renderizarTabsDispositivos();
-const lista = document.getElementById('devices-list');
-lista.innerHTML = '';
-listaDispositivos.forEach(function(d) {
-const fila = document.createElement('div');
-fila.className = 'flex items-center justify-between gap-2 px-2.5 py-1.5 bg-gray-900 border border-gray-600 rounded';
-fila.innerHTML =
-'<div class="min-w-0">' +
-'<p class="text-xs font-mono text-yellow-400">' + esc(d.device_id) + '</p>' +
-'<p class="text-[10px] text-gray-400 truncate">' + esc(d.ubicacion_direccion || 'Sin ubicación') + '</p>' +
-'</div>' +
-'<button class="btn-desvincular text-[11px] px-2 py-1 bg-red-700 hover:bg-red-600 text-white rounded font-semibold transition">Desvincular</button>';
-fila.querySelector('.btn-desvincular').addEventListener('click', function() { desvincularDispositivo(d.device_id); });
-lista.appendChild(fila);
-});
-const mpContainer = document.getElementById('mp-status-container');
-if (!tieneDispositivos) {
-mpContainer.innerHTML = '<p class="text-xs text-gray-500 italic">Primero vinculá al menos una terminal (paso 1).</p>';
-} else if (datos.mp_vinculado) {
-mpContainer.innerHTML = '<span class="px-3 py-1 bg-green-500 text-xs font-semibold rounded-full text-gray-900">✓ CUENTA VINCULADA</span>';
-} else {
-mpContainer.innerHTML = '<a href="' + esc(datos.mp_oauth_url) + '" class="inline-block px-4 py-2 bg-blue-600 hover:bg-blue-500 font-bold text-xs text-white rounded transition shadow">Vincular Mercado Pago</a>';
-}
-const devContainer = document.getElementById('devices-container');
-if (!tieneDispositivos || !datos.mp_vinculado) {
-devContainer.innerHTML = '<p class="text-xs text-gray-500 italic">' +
-(!tieneDispositivos ? 'Vinculá una terminal y tu cuenta de Mercado Pago para configurar.' : 'Vinculá tu cuenta de Mercado Pago (paso 2) para configurar.') + '</p>';
-return;
-}
-devContainer.innerHTML = '';
-listaDispositivos.forEach(function(dev) {
-const card = document.createElement('div');
-card.className = 'p-3 bg-gray-700 rounded border border-gray-600 space-y-3';
-card.innerHTML =
-'<div class="flex justify-between items-start gap-2">' +
-'<div class="min-w-0">' +
-'<p class="font-bold text-sm text-yellow-400 font-mono">' + esc(dev.device_id) + '</p>' +
-'<p class="text-[10px] text-gray-400 truncate">' + esc(dev.ubicacion_direccion || '') + '</p>' +
-'</div>' +
-'<span class="px-2 py-0.5 bg-green-900 text-green-300 border border-green-700 rounded text-[10px] font-mono">' + esc(dev.external_pos_id || 'POS OK') + '</span>' +
-'</div>' +
-'<div class="grid grid-cols-2 gap-2 pt-2 border-t border-gray-600">' +
-'<div><label class="text-[11px] text-gray-300 block">Monto ($ ARS)</label>' +
-'<input type="number" min="1" class="input-monto bg-gray-800 border border-gray-600 text-xs rounded px-2 py-1 w-full text-white mt-1 font-mono" value="' + esc(dev.monto) + '"></div>' +
-'<div><label class="text-[11px] text-gray-300 block">Tiempo (Seg)</label>' +
-'<input type="number" min="1" class="input-tiempo bg-gray-800 border border-gray-600 text-xs rounded px-2 py-1 w-full text-white mt-1 font-mono" value="' + esc(dev.tiempo) + '"></div>' +
-'</div>' +
-'<button class="btn-guardar w-full py-1.5 bg-gray-800 hover:bg-gray-900 text-yellow-400 text-xs rounded font-semibold transition border border-gray-600">Guardar Configuración</button>';
-card.querySelector('.btn-guardar').addEventListener('click', function() {
-guardarParametros(dev.device_id, card.querySelector('.input-monto').value, card.querySelector('.input-tiempo').value);
-});
-devContainer.appendChild(card);
-});
-} catch (err) {
-console.error('Error cargando datos del panel:', err);
-mostrarBanner('No se pudieron cargar tus datos. Recargá la página.', 'error');
-}
+  aplicarVinculacionPendiente();
+  try {
+    const res = await fetch('/paneldecontrol/api/mis-datos', {
+      headers: { 'Authorization': 'Bearer ' + sessionJWT }
+    });
+    const datos = await res.json();
+    if (!res.ok) throw new Error(datos.error || 'Error al cargar datos');
+    listaDispositivos = datos.dispositivos || [];
+    const tieneDispositivos = listaDispositivos.length > 0;
+    renderizarTabsDispositivos();
+    const lista = document.getElementById('devices-list');
+    lista.innerHTML = '';
+    listaDispositivos.forEach(function(d) {
+      const fila = document.createElement('div');
+      fila.className = 'flex items-center justify-between gap-2 px-2.5 py-1.5 bg-gray-900 border border-gray-600 rounded';
+      fila.innerHTML =
+        '<div class="min-w-0">' +
+        '<p class="text-xs font-mono text-yellow-400">' + esc(d.device_id) + '</p>' +
+        '<p class="text-[10px] text-gray-400 truncate">' + esc(d.ubicacion_direccion || 'Sin ubicación') + '</p>' +
+        '</div>' +
+        '<button class="btn-desvincular text-[11px] px-2 py-1 bg-red-700 hover:bg-red-600 text-white rounded font-semibold transition">Desvincular</button>';
+      fila.querySelector('.btn-desvincular').addEventListener('click', function() { desvincularDispositivo(d.device_id); });
+      lista.appendChild(fila);
+    });
+    const mpContainer = document.getElementById('mp-status-container');
+    if (!tieneDispositivos) {
+      mpContainer.innerHTML = '<p class="text-xs text-gray-500 italic">Primero vinculá al menos una terminal (paso 1).</p>';
+    } else if (datos.mp_vinculado) {
+      mpContainer.innerHTML = '<span class="px-3 py-1 bg-green-500 text-xs font-semibold rounded-full text-gray-900">✓ CUENTA VINCULADA</span>';
+    } else {
+      mpContainer.innerHTML = '<a href="' + esc(datos.mp_oauth_url) + '" class="inline-block px-4 py-2 bg-blue-600 hover:bg-blue-500 font-bold text-xs text-white rounded transition shadow">Vincular Mercado Pago</a>';
+    }
+    const devContainer = document.getElementById('devices-container');
+    if (!tieneDispositivos || !datos.mp_vinculado) {
+      devContainer.innerHTML = '<p class="text-xs text-gray-500 italic">' +
+        (!tieneDispositivos ? 'Vinculá una terminal y tu cuenta de Mercado Pago para configurar.' : 'Vinculá tu cuenta de Mercado Pago (paso 2) para configurar.') + '</p>';
+      return;
+    }
+    devContainer.innerHTML = '';
+    listaDispositivos.forEach(function(dev) {
+      const card = document.createElement('div');
+      card.className = 'p-3 bg-gray-700 rounded border border-gray-600 space-y-3';
+      card.innerHTML =
+        '<div class="flex justify-between items-start gap-2">' +
+        '<div class="min-w-0">' +
+        '<p class="font-bold text-sm text-yellow-400 font-mono">' + esc(dev.etiqueta || dev.device_id) + '</p>' +
+        '<p class="text-[10px] text-gray-400 truncate">' + esc(dev.ubicacion_direccion || '') + '</p>' +
+        '</div>' +
+        '<span class="px-2 py-0.5 bg-green-900 text-green-300 border border-green-700 rounded text-[10px] font-mono">' + esc(dev.external_pos_id || 'POS OK') + '</span>' +
+        '</div>' +
+        '<div class="pt-2 border-t border-gray-600">' +
+        '<label class="text-[11px] text-gray-300 block">Etiqueta (opcional)</label>' +
+        '<input type="text" maxlength="60" class="input-etiqueta bg-gray-800 border border-gray-600 text-xs rounded px-2 py-1 w-full text-white mt-1" placeholder="Ej: Hospital, Escuela N°5, Kiosco Centro" value="' + esc(dev.etiqueta || '') + '">' +
+        '</div>' +
+        '<div class="grid grid-cols-2 gap-2 pt-2 border-t border-gray-600">' +
+        '<div><label class="text-[11px] text-gray-300 block">Monto ($ ARS)</label>' +
+        '<input type="number" min="1" class="input-monto bg-gray-800 border border-gray-600 text-xs rounded px-2 py-1 w-full text-white mt-1 font-mono" value="' + esc(dev.monto) + '"></div>' +
+        '<div><label class="text-[11px] text-gray-300 block">Tiempo (Seg)</label>' +
+        '<input type="number" min="1" class="input-tiempo bg-gray-800 border border-gray-600 text-xs rounded px-2 py-1 w-full text-white mt-1 font-mono" value="' + esc(dev.tiempo) + '"></div>' +
+        '</div>' +
+        '<button class="btn-guardar w-full py-1.5 bg-gray-800 hover:bg-gray-900 text-yellow-400 text-xs rounded font-semibold transition border border-gray-600">Guardar Configuración</button>';
+      card.querySelector('.btn-guardar').addEventListener('click', function() {
+        guardarParametros(
+          dev.device_id,
+          card.querySelector('.input-monto').value,
+          card.querySelector('.input-tiempo').value,
+          card.querySelector('.input-etiqueta').value
+        );
+      });
+      devContainer.appendChild(card);
+    });
+  } catch (err) {
+    console.error('Error cargando datos del panel:', err);
+    mostrarBanner('No se pudieron cargar tus datos. Recargá la página.', 'error');
+  }
 }
 document.getElementById('btn-add-device').onclick = async function() {
-const idInput = document.getElementById('new-device-id');
-const codeInput = document.getElementById('new-device-code');
-const addrInput = document.getElementById('new-device-address');
-const deviceId = idInput.value.trim();
-const codigo = codeInput.value.trim();
-const calleNum = addrInput.value.trim();
-const ciudad = document.getElementById('new-device-city').value.trim();
-const provincia = document.getElementById('new-device-state').value.trim();
-const mNum = calleNum.match(/^(.*?)\s+(\d+[A-Za-z]?)$/);
-const calle = mNum ? mNum[1] : calleNum;
-const numero = mNum ? mNum[2] : 'S/N';
-if (!deviceId || !codigo) return mostrarBanner('Completá el ID y el código de vinculación.', 'error');
-if (!calle || !ciudad || !provincia || !selectedLat || !selectedLng) return mostrarBanner('Marcá el mapa y completá calle, ciudad y provincia.', 'error');
-const direccion = [calleNum, ciudad, provincia].filter(Boolean).join(', ');
-const res = await fetch('/paneldecontrol/api/vincular-dispositivo', {
-method: 'POST',
-headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
-body: JSON.stringify({
-deviceId: deviceId,
-codigo: codigo,
-calle: calle,
-numero: numero,
-ciudad: ciudad,
-provincia: provincia,
-ciudades_alternativas: ciudadesAlternativas,
-lat: selectedLat,
-lng: selectedLng
-})
-});
-if (res.ok) {
-idInput.value = '';
-codeInput.value = '';
-selectedDeviceId = deviceId.toLowerCase();
-mostrarBanner('Terminal vinculada correctamente en ' + direccion, 'ok');
-inicializarDashboard();
-} else {
-const errData = await res.json().catch(function() { return {}; });
-mostrarBanner(errData.error || 'Error al vincular dispositivo', 'error');
-}
+  const idInput = document.getElementById('new-device-id');
+  const codeInput = document.getElementById('new-device-code');
+  const addrInput = document.getElementById('new-device-address');
+  const deviceId = idInput.value.trim();
+  const codigo = codeInput.value.trim();
+  const calleNum = addrInput.value.trim();
+  const ciudad = document.getElementById('new-device-city').value.trim();
+  const provincia = document.getElementById('new-device-state').value.trim();
+  const mNum = calleNum.match(/^(.*?)\s+(\d+[A-Za-z]?)$/);
+  const calle = mNum ? mNum[1] : calleNum;
+  const numero = mNum ? mNum[2] : 'S/N';
+  if (!deviceId || !codigo) return mostrarBanner('Completá el ID y el código de vinculación.', 'error');
+  if (!calle || !ciudad || !provincia || !selectedLat || !selectedLng) return mostrarBanner('Marcá el mapa y completá calle, ciudad y provincia.', 'error');
+  const direccion = [calleNum, ciudad, provincia].filter(Boolean).join(', ');
+  const res = await fetch('/paneldecontrol/api/vincular-dispositivo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
+    body: JSON.stringify({
+      deviceId: deviceId,
+      codigo: codigo,
+      calle: calle,
+      numero: numero,
+      ciudad: ciudad,
+      provincia: provincia,
+      ciudades_alternativas: ciudadesAlternativas,
+      lat: selectedLat,
+      lng: selectedLng
+    })
+  });
+  if (res.ok) {
+    idInput.value = '';
+    codeInput.value = '';
+    selectedDeviceId = deviceId.toLowerCase();
+    mostrarBanner('Terminal vinculada correctamente en ' + direccion, 'ok');
+    inicializarDashboard();
+  } else {
+    const errData = await res.json().catch(function() { return {}; });
+    mostrarBanner(errData.error || 'Error al vincular dispositivo', 'error');
+  }
 };
-async function guardarParametros(deviceId, monto, tiempo) {
-const res = await fetch('/paneldecontrol/api/configurar-parametros', {
-method: 'POST',
-headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
-body: JSON.stringify({ deviceId: deviceId, monto: monto, tiempo: tiempo })
-});
-if (res.ok) {
-registrarEventoEnMemoria({
-timestamp: new Date().toLocaleTimeString('es-AR'),
-origen: 'PANEL',
-device_id: deviceId,
-mensaje: 'Parámetros actualizados: $' + monto + ' / ' + tiempo + 's'
-});
-} else {
-const errData = await res.json().catch(function() { return {}; });
-mostrarBanner(errData.error || 'No se pudieron guardar los cambios.', 'error');
+async function guardarParametros(deviceId, monto, tiempo, etiqueta) {
+  const res = await fetch('/paneldecontrol/api/configurar-parametros', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
+    body: JSON.stringify({ deviceId: deviceId, monto: monto, tiempo: tiempo, etiqueta: etiqueta || '' })
+  });
+  if (res.ok) {
+    registrarEventoEnMemoria({
+      timestamp: new Date().toLocaleTimeString('es-AR'),
+      origen: 'PANEL',
+      device_id: deviceId,
+      mensaje: 'Parámetros actualizados: $' + monto + ' / ' + tiempo + 's' + (etiqueta ? ' · ' + etiqueta : '')
+    });
+    inicializarDashboard();
+  } else {
+    const errData = await res.json().catch(function() { return {}; });
+    mostrarBanner(errData.error || 'No se pudieron guardar los cambios.', 'error');
+  }
 }
-
 async function desvincularDispositivo(deviceId) {
-if (!confirm('¿Desvincular ' + deviceId + ' de tu cuenta?\n\nEl equipo dejará de cobrar hasta que se vincule de nuevo y volverá a los valores por defecto.')) return;
-const res = await fetch('/paneldecontrol/api/desvincular-dispositivo', {
-method: 'POST',
-headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
-body: JSON.stringify({ deviceId: deviceId })
-});
-if (res.ok) {
-mostrarBanner('Equipo ' + deviceId + ' desvinculado.', 'ok');
-inicializarDashboard();
-} else {
-const errData = await res.json().catch(function() { return {}; });
-mostrarBanner(errData.error || 'No se pudo desvincular el equipo.', 'error');
-}
+  if (!confirm('¿Desvincular ' + deviceId + ' de tu cuenta?\n\nEl equipo dejará de cobrar hasta que se vincule de nuevo y volverá a los valores por defecto.')) return;
+  const res = await fetch('/paneldecontrol/api/desvincular-dispositivo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionJWT },
+    body: JSON.stringify({ deviceId: deviceId })
+  });
+  if (res.ok) {
+    mostrarBanner('Equipo ' + deviceId + ' desvinculado.', 'ok');
+    inicializarDashboard();
+  } else {
+    const errData = await res.json().catch(function() { return {}; });
+    mostrarBanner(errData.error || 'No se pudo desvincular el equipo.', 'error');
+  }
 }
 (function capturarVinculacionDelQR() {
-try {
-const q = new URLSearchParams(window.location.search);
-if (q.get('vincular') && q.get('codigo')) {
-sessionStorage.setItem('vinculacion_pendiente', JSON.stringify({ id: q.get('vincular'), codigo: q.get('codigo') }));
-const u = new URL(window.location.href);
-u.searchParams.delete('vincular');
-u.searchParams.delete('codigo');
-history.replaceState({}, '', u.pathname + u.search);
-}
-} catch (e) {}
+  try {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('vincular') && q.get('codigo')) {
+      sessionStorage.setItem('vinculacion_pendiente', JSON.stringify({ id: q.get('vincular'), codigo: q.get('codigo') }));
+      const u = new URL(window.location.href);
+      u.searchParams.delete('vincular');
+      u.searchParams.delete('codigo');
+      history.replaceState({}, '', u.pathname + u.search);
+    }
+  } catch (e) {}
 })();
 function aplicarVinculacionPendiente() {
-try {
-const raw = sessionStorage.getItem('vinculacion_pendiente');
-if (!raw) return;
-sessionStorage.removeItem('vinculacion_pendiente');
-const v = JSON.parse(raw);
-document.getElementById('new-device-id').value = v.id || '';
-document.getElementById('new-device-code').value = v.codigo || '';
-mostrarBanner('Datos del equipo cargados desde el QR. Marcá su ubicación en el mapa y tocá "Vincular terminal".', 'ok');
-} catch (e) {}
+  try {
+    const raw = sessionStorage.getItem('vinculacion_pendiente');
+    if (!raw) return;
+    sessionStorage.removeItem('vinculacion_pendiente');
+    const v = JSON.parse(raw);
+    document.getElementById('new-device-id').value = v.id || '';
+    document.getElementById('new-device-code').value = v.codigo || '';
+    mostrarBanner('Datos del equipo cargados desde el QR. Marcá su ubicación en el mapa y tocá "Vincular terminal".', 'ok');
+  } catch (e) {}
 }
+
 // ---------- WEBSOCKET (PUSHER): EVENTOS Y MÉTRICAS ----------
 function iniciarPusher() {
-if (pusherIniciado) return;
-pusherIniciado = true;
-const pusher = new Pusher(PUSHER_KEY, {
-cluster: PUSHER_CLUSTER,
-forceTLS: true,
-channelAuthorization: {
-endpoint: '/paneldecontrol/api/pusher-auth',
-headersProvider: function() { return { 'Authorization': 'Bearer ' + sessionJWT }; }
-}
-});
-const channel = pusher.subscribe('private-user-' + currentUserId);
-channel.bind('nuevo-evento', registrarEventoEnMemoria);
-channel.bind('metrica-pago', function(data) {
-if (!data || !data.device_id) return;
-if (data.device_id === selectedDeviceId) {
-actualizarPanelMetricas();
-}
-});
+  if (pusherIniciado) return;
+  pusherIniciado = true;
+  const pusher = new Pusher(PUSHER_KEY, {
+    cluster: PUSHER_CLUSTER,
+    forceTLS: true,
+    channelAuthorization: {
+      endpoint: '/paneldecontrol/api/pusher-auth',
+      headersProvider: function() { return { 'Authorization': 'Bearer ' + sessionJWT }; }
+    }
+  });
+  const channel = pusher.subscribe('private-user-' + currentUserId);
+  channel.bind('nuevo-evento', registrarEventoEnMemoria);
+  channel.bind('metrica-pago', function(data) {
+    if (!data || !data.device_id) return;
+    if (data.device_id === selectedDeviceId) {
+      actualizarPanelMetricas();
+    }
+  });
 }
 const params = new URLSearchParams(window.location.search);
 if (params.get('mp_connected')) setTimeout(function() { mostrarBanner('Mercado Pago vinculado y sucursales creadas correctamente.', 'ok'); }, 300);
