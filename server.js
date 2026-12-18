@@ -960,7 +960,7 @@ app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'adm
 app.get('/admin/api/dispositivos', requireAuth, requireAdmin, async (req, res) => {
   const { data: devs, error } = await supabase
     .from('dispositivos')
-    .select('device_id, usuario_id, monto, tiempo, ubicacion_direccion, vinculado_en, mp_pos_id, comision_servicio')
+    .select('device_id, usuario_id, monto, tiempo, ubicacion_direccion, vinculado_en, mp_pos_id, comision_servicio, ultimo_latido, fuera_de_servicio, usa_latido')
     .order('device_id');
   if (error) {
     return res.status(500).json({ error: error.message + ' (¿agregaste la columna comision_servicio en Supabase?)' });
@@ -974,10 +974,15 @@ app.get('/admin/api/dispositivos', requireAuth, requireAdmin, async (req, res) =
   res.json({
     dispositivos: (devs || []).map(function(d) {
       const u = emails[d.usuario_id] || {};
-      return Object.assign({}, d, { email: u.email || null, mp_vinculado: Boolean(u.mp_user_id) });
+      return Object.assign({}, d, {
+        email: u.email || null,
+        mp_vinculado: Boolean(u.mp_user_id),
+        estado_equipo: calcularEstadoEquipo(d)
+      });
     })
   });
 });
+
 
 app.post('/admin/api/comision', requireAuth, requireAdmin, async (req, res) => {
   const deviceId = normalizarDeviceId(req.body.deviceId);
