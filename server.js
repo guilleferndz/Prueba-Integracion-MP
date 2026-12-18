@@ -1103,36 +1103,68 @@ res.redirect('/paneldecontrol?error=mp_auth_failed');
 // API PRIVADA DEL PANEL
 // ==========================================
 // Métricas consultadas desde pagos_procesados (persistente, no depende del navegador).
-app.get('/paneldecontrol/api/metricas/:deviceId', requireAuth, async (req, res) => {
-  const deviceId = String(req.params.deviceId || '').trim().toLowerCase();
-  const { data: device, error: deviceError } = await supabase.from('dispositivos')
-    .select('device_id').eq('device_id', deviceId).eq('usuario_id', req.user.id).maybeSingle();
-  if (deviceError || !device) return res.status(404).json({ error: 'Dispositivo no encontrado' });
-  const { data: reset } = await supabase.from('metricas_reinicio')
-    .select('reiniciado_en').eq('usuario_id', req.user.id).eq('device_id', deviceId).maybeSingle();
-  let query = supabase.from('pagos_procesados')
-    .select('estado,monto_bruto,monto_neto,comision_servicio,created_at,despacho_estado')
-    .eq('device_id', deviceId).in('estado', ['processed', 'failed']).order('created_at', { ascending: true });
-  if (reset && reset.reiniciado_en) query = query.gt('created_at', reset.reiniciado_en);
-  const { data: pagos, error } = await query;
-  if (error) return res.status(500).json({ error: 'No se pudieron consultar los pagos: ' + error.message });
-  const rows = pagos || [];
-  const esReembolsado = p => p.despacho_estado === 'reembolsado' || p.despacho_estado === 'reembolsando';
-  const aprobados = rows.filter(p => p.estado === 'processed' && !esReembolsado(p));
-  const reembolsados = rows.filter(p => p.estado === 'processed' && esReembolsado(p));
-  const rechazados = rows.filter(p => p.estado === 'failed');
-  const netIncome = aprobados.reduce((sum, p) => sum + Number(p.monto_neto || 0), 0);
-  const porcentajes = aprobados.map(p => Number(p.monto_bruto || 0) > 0
-    ? Number(((Number(p.comision_servicio || 0) / Number(p.monto_bruto)) * 100).toFixed(2)) : 0);
-  const feeSum = porcentajes.reduce((sum, n) => sum + n, 0);
-  res.json({ metricas: {
-    totalOps: rows.length, netIncome: Number(netIncome.toFixed(2)),
-    approved: aprobados.length, rejected: rechazados.length, refunded: reembolsados.length,
-    lastFeePercent: porcentajes.length ? porcentajes[porcentajes.length - 1] : 0,
-    avgFeePercent: porcentajes.length ? Number((feeSum / porcentajes.length).toFixed(2)) : 0,
-    feeSum: Number(feeSum.toFixed(2))
-  }});
+app.get('/paneldecontrol/api/historial/:deviceId', requireAuth, async (req, res) => {
+  try {
+    const deviceId = String(req.params.deviceId || '').trim().toLowerCase();
+    const { data: device } = await supabase.from('dispositivos')
+      .select('device_id, ubicacion_direccion').eq('device_id', deviceId).eq('usuario_id', req.user.id).maybeSingle();
+    if (!device) return res.status(404).json({ error: 'Dispositivo no encontrado' });
+
+    const reFecha = /^\d{4}-\d{2}-\d{2}$/;
+    const hoy = fechaLocalAR(new Date().toISOString());
+    let hasta = reFecha.test(String(req.query.hasta || '')) ? String(req.query.hasta) : hoy;
+    let desde = reFecha.test(String(req.query.desde || '')) ? String(req.query.desde)
+      : fechaLocalAR(new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString());
+    if (desde > hasta) { const t = desde; desde = hasta; hasta = t; }
+    const ini = new Date(desde + 'T00:00:00-03:00');
+    const fin = new Date(hasta + 'T23:59:59.999-03:00');
+    if (!Number.isFinite(ini.getTime()) || !Number.isFinite(fin.getTime())) return res.status(400).json({ error: 'Fechas inválidas' });
+    if (fin - ini > 366 * 24 * 60 * 60 * 1000) return res.status(400).json({ error: 'El rango máximo es de 1 año' });
+
+    const { data: pagos, error } = await supabase.from('pagos_procesados')
+      .select('order_id,device_id,estado,despacho_estado,monto_bruto,monto_neto,comision_servicio,created_at,reembolso_error')
+      .eq('device_id', deviceId).in('estado', ['processed', 'failed'])
+      .gte('created_at', ini.toISOString()).lte('created_at', fin.toISOString())
+      .order('created_at', { ascending: false }).limit(5000);
+    if (error) return res.status(500).json({ error: 'No se pudo consultar el historial: ' + error.message });
+
+    const filas = (pagos || []).map(p => Object.assign({}, p, {
+      device_id: p.device_id || deviceId,
+      ubicacion: device.ubicacion_direccion || null
+    }));
+    const esReemb = function(p) { return p.despacho_estado === 'reembolsado' || p.despacho_estado === 'reembolsando'; };
+    const dias = {};
+    const total = { operaciones: 0, aprobados: 0, reembolsados: 0, rechazados: 0, bruto: 0, neto: 0, comision: 0 };
+    filas.forEach(function(p) {
+      const f = fechaLocalAR(p.created_at);
+      const d = dias[f] || (dias[f] = { fecha: f, operaciones: 0, aprobados: 0, reembolsados: 0, rechazados: 0, bruto: 0, neto: 0, comision: 0 });
+      [d, total].forEach(function(acc) {
+        acc.operaciones++;
+        if (p.estado === 'processed' && esReemb(p)) acc.reembolsados++;
+        else if (p.estado === 'processed') {
+          acc.aprobados++;
+          acc.bruto += Number(p.monto_bruto || 0);
+          acc.neto += Number(p.monto_neto || 0);
+          acc.comision += Number(p.comision_servicio || 0);
+        } else acc.rechazados++;
+      });
+    });
+    const redondear = function(o) { ['bruto', 'neto', 'comision'].forEach(function(k) { o[k] = Number(o[k].toFixed(2)); }); return o; };
+    res.json({
+      device_id: deviceId,
+      ubicacion: device.ubicacion_direccion || null,
+      desde: desde, hasta: hasta,
+      total: redondear(total),
+      dias: Object.keys(dias).sort().reverse().map(function(k) { return redondear(dias[k]); }),
+      pagos: filas,
+      truncado: false
+    });
+  } catch (e) {
+    console.error('[HISTORIAL]', e.message);
+    res.status(500).json({ error: 'Error interno' });
+  }
 });
+
 // Historial de pagos por fecha (días en horario de Argentina, UTC-3). No depende del "reinicio de período".
 const ZONA_AR = 'America/Argentina/Buenos_Aires';
 function fechaLocalAR(iso) {
