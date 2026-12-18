@@ -821,7 +821,7 @@ mensaje: 'Parámetros actualizados: $' + monto + ' / ' + tiempo + 's'
 const errData = await res.json().catch(function() { return {}; });
 mostrarBanner(errData.error || 'No se pudieron guardar los cambios.', 'error');
 }
-}
+
 async function desvincularDispositivo(deviceId) {
 if (!confirm('¿Desvincular ' + deviceId + ' de tu cuenta?\n\nEl equipo dejará de cobrar hasta que se vincule de nuevo y volverá a los valores por defecto.')) return;
 const res = await fetch('/paneldecontrol/api/desvincular-dispositivo', {
