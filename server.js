@@ -997,7 +997,7 @@ app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'adm
 app.get('/admin/api/dispositivos', requireAuth, requireAdmin, async (req, res) => {
   const { data: devs, error } = await supabase
     .from('dispositivos')
-    .select('device_id, usuario_id, monto, tiempo, ubicacion_direccion, vinculado_en, mp_pos_id, comision_servicio')
+    .select('device_id, usuario_id, monto, tiempo, ubicacion_direccion, vinculado_en, mp_pos_id, comision_servicio, etiqueta')
     .order('device_id');
   if (error) {
     return res.status(500).json({ error: error.message + ' (¿agregaste la columna comision_servicio en Supabase?)' });
@@ -1354,7 +1354,7 @@ const { data: usuario } = await supabase
 .from('usuarios').select('mp_access_token').eq('id', req.user.id).maybeSingle();
 const { data: dispositivos } = await supabase
 .from('dispositivos')
-.select('device_id, monto, tiempo, ubicacion_direccion, external_pos_id')
+.select('device_id, monto, tiempo, ubicacion_direccion, external_pos_id, etiqueta')
 .eq('usuario_id', req.user.id);
 const tieneDispositivos = (dispositivos || []).length > 0;
 const mpVinculado = Boolean(usuario && usuario.mp_access_token);
@@ -1517,39 +1517,43 @@ if (previo && previo.orden_abierta_id) cancelarOrdenAbierta(deviceId, req.user.i
 emitirLog(req.user.id, 'PANEL', 'Equipo ' + deviceId + ' desvinculado de tu cuenta');
 res.json({ success: true });
 });
+
 app.post('/paneldecontrol/api/configurar-parametros', requireAuth, async (req, res) => {
-const { monto, tiempo } = req.body;
-const deviceId = String(req.body.deviceId || '').trim().toLowerCase();
-const montoNum = Number(monto);
-const tiempoNum = Math.round(Number(tiempo));
-if (!Number.isFinite(montoNum) || montoNum <= 0 || !Number.isFinite(tiempoNum) || tiempoNum <= 0) {
-return res.status(400).json({ error: 'Monto y tiempo deben ser números mayores a 0' });
-}
-if (montoNum > MONTO_MAXIMO || tiempoNum > TIEMPO_MAXIMO) {
-return res.status(400).json({ error: 'El monto máximo es $' + MONTO_MAXIMO + ' y el tiempo máximo es ' + TIEMPO_MAXIMO + ' segundos' });
-}
-const { data: usuario } = await supabase
-.from('usuarios').select('mp_access_token').eq('id', req.user.id).maybeSingle();
-if (!usuario || !usuario.mp_access_token) {
-return res.status(403).json({ error: 'Primero vinculá tu cuenta de Mercado Pago' });
-}
-const { data: actualizado, error } = await supabase
-.from('dispositivos')
-.update({ monto: montoNum, tiempo: tiempoNum })
-.eq('device_id', deviceId)
-.eq('usuario_id', req.user.id)
-.select('device_id');
-if (error || !actualizado || actualizado.length === 0) {
-return res.status(400).json({ error: 'No se pudo actualizar el equipo' });
-}
-// Avisar al equipo para que pida un QR nuevo con el monto actualizado
-try {
-await pusher.trigger('device-' + actualizado[0].device_id, 'config-actualizada', { monto: montoNum, tiempo: tiempoNum });
-} catch (e) {
-console.error('Error avisando al equipo:', e.message);
-}
-emitirLog(req.user.id, 'PANEL', 'Parámetros actualizados: $' + montoNum + ' / ' + tiempoNum + ' s. Se pidió QR nuevo al equipo.', actualizado[0].device_id);
-res.json({ success: true });
+  const { monto, tiempo } = req.body;
+  const deviceId = String(req.body.deviceId || '').trim().toLowerCase();
+  const etiqueta = String(req.body.etiqueta || '').replace(/[\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const montoNum = Number(monto);
+  const tiempoNum = Math.round(Number(tiempo));
+  if (!Number.isFinite(montoNum) || montoNum <= 0 || !Number.isFinite(tiempoNum) || tiempoNum <= 0) {
+    return res.status(400).json({ error: 'Monto y tiempo deben ser números mayores a 0' });
+  }
+  if (montoNum > MONTO_MAXIMO || tiempoNum > TIEMPO_MAXIMO) {
+    return res.status(400).json({ error: 'El monto máximo es $' + MONTO_MAXIMO + ' y el tiempo máximo es ' + TIEMPO_MAXIMO + ' segundos' });
+  }
+  const { data: usuario } = await supabase
+    .from('usuarios').select('mp_access_token').eq('id', req.user.id).maybeSingle();
+  if (!usuario || !usuario.mp_access_token) {
+    return res.status(403).json({ error: 'Primero vinculá tu cuenta de Mercado Pago' });
+  }
+  const cambios = { monto: montoNum, tiempo: tiempoNum };
+  if (etiqueta) cambios.etiqueta = etiqueta;
+  else cambios.etiqueta = null;   // permitir borrar la etiqueta dejando el campo vacío
+  const { data: actualizado, error } = await supabase
+    .from('dispositivos')
+    .update(cambios)
+    .eq('device_id', deviceId)
+    .eq('usuario_id', req.user.id)
+    .select('device_id, etiqueta');
+  if (error || !actualizado || actualizado.length === 0) {
+    return res.status(400).json({ error: 'No se pudo actualizar el equipo' });
+  }
+  try {
+    await pusher.trigger('device-' + actualizado[0].device_id, 'config-actualizada', { monto: montoNum, tiempo: tiempoNum });
+  } catch (e) {
+    console.error('Error avisando al equipo:', e.message);
+  }
+  emitirLog(req.user.id, 'PANEL', 'Parámetros actualizados: $' + montoNum + ' / ' + tiempoNum + ' s' + (etiqueta ? ' · Etiqueta: ' + etiqueta : '') + '. Se pidió QR nuevo al equipo.', actualizado[0].device_id);
+  res.json({ success: true, etiqueta: actualizado[0].etiqueta || null });
 });
 // ==========================================
 // ESP32: CÓDIGO DE VINCULACIÓN DINÁMICO Y ESTADO
